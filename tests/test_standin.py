@@ -93,6 +93,13 @@ def test_every_response_is_marked_as_stand_in(api):
     assert api.post("/api/insurance/SearchItemCategory").headers["X-Stand-In"] == "true"
 
 
+def test_health_needs_no_login():
+    response = TestClient(create_app(Settings())).get("/health")
+    assert response.status_code == 200
+    assert response.json() == {"status": "ok", "standIn": True}
+    assert response.headers["X-Stand-In"] == "true"
+
+
 def test_login_with_wrong_password_gives_array_error(api):
     r = api.post("/api/token/login/", json={"username": "demo", "password": "nope"})
     assert r.status_code == 401

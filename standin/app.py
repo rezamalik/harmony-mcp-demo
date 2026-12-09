@@ -556,6 +556,11 @@ def create_app(
         body = {"title": "One or more validation errors occurred.", "status": 400}
         return JSONResponse({**body, "errors": errors}, status_code=400)
 
+    @app.get("/health")
+    async def health() -> dict[str, Any]:
+        """For Docker, Caddy and the smoke test. No login, no data."""
+        return {"status": "ok", "standIn": True}
+
     app.include_router(public)
     app.include_router(protected)
     return app
