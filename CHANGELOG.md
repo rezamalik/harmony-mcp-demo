@@ -10,10 +10,14 @@ All notable changes to this project. The format follows
 
 - Hosting on Azure West Europe (`infra/`, Terraform): the stand-in on one small VM behind HTTPS
   (Caddy, Let's Encrypt), SSH from one IP only, nightly shutdown and a monthly budget alert.
+  Written, validated and planned; not deployed, because Azure had no capacity for this new
+  subscription (see the README).
 - `Dockerfile` for the stand-in, and a CI job that builds it, checks `/health` and pushes it to
   GitHub Container Registry (`edge` from `develop`; version and `latest` from releases).
 - `/health` endpoint on the stand-in.
 - `scripts/smoke.sh`: health check and the end-to-end flow against any running stand-in.
+- Azure Automation runbook that starts the VM on Friday 11 December 2026 at 08:00 Amsterdam
+  time, with a managed identity that may only read and start that VM.
 
 ### Changed
 

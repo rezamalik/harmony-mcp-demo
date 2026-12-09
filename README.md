@@ -24,8 +24,8 @@ flowchart LR
     C --> L[("ledger.db<br/>SQLite")]
     C -- "HTTPS / JSON" --> T{HARMONY_TARGET}
     T -- "standin (default)" --> SI["Stand-in on this Mac<br/>standin/app.py, fake data"]
-    T -- "standin + HARMONY_STANDIN_URL" --> AZ
-    subgraph AZ ["Azure West Europe: rg-harmony-demo-weu"]
+    T -. "standin + HARMONY_STANDIN_URL" .-> AZ
+    subgraph AZ ["Azure West Europe: planned, not deployed"]
         CA["Caddy<br/>HTTPS, Let's Encrypt"] --> SC["Stand-in container<br/>from ghcr.io"]
     end
     T -- test --> HT["Harmony test API<br/>jubilee-ws.test.harmony.nl"]
@@ -44,7 +44,7 @@ flowchart LR
 | `src/harmony_mcp/config.py` | Settings; credentials from the macOS Keychain |
 | `standin/` | FastAPI stand-in of the Jubilee API, built from the spec |
 | `Dockerfile` | The stand-in as a container image (stand-in only, non-root) |
-| `infra/` | Terraform: the stand-in on one small VM in Azure West Europe, behind HTTPS |
+| `infra/` | Terraform: the stand-in on one small VM in Azure West Europe, behind HTTPS (planned, not deployed) |
 | `scripts/smoke.sh` | Health check plus the end-to-end flow against any running stand-in |
 
 ## Run it
@@ -117,11 +117,36 @@ security add-generic-password -s harmony-jubilee-test -a '<your-api-username>' -
 | `HARMONY_LEDGER_PATH` | `~/.harmony-mcp/ledger.db` | The SQLite ledger |
 | `STANDIN_SLOW_CREATE_SECONDS` | `0` | Stand-in creates the contract but answers late |
 
-## Hosting on Azure (optional)
+## Hosting on Azure (optional: written, validated and planned, not deployed)
 
 The stand-in can also run in Azure, so the demo does not depend on a laptop process. The MCP
 server stays on the Mac (stdio, Claude Desktop) and points at the local or the hosted stand-in
 with `HARMONY_STANDIN_URL`. Production stays blocked either way.
+
+> **Status: not deployed. Azure did not have capacity for this new subscription.**
+>
+> What was done: the Terraform below is written, passes `terraform validate`, and
+> `terraform plan` was run against the real subscription (19 resources, reviewed). The container
+> image is built, health-checked and published by CI, and checked for credentials. The smoke test
+> passes against the local stand-in. The client's HTTPS and Keychain rules for a hosted stand-in
+> are covered by unit tests.
+>
+> What Azure refused, on 9 December 2026:
+>
+> 1. **West Europe**: `terraform apply` failed on the network resources with
+>    `RequestDisallowedByAzure: The selected region is currently not accepting new customers`.
+>    That is a capacity restriction for new subscriptions, not a quota or code problem. The
+>    VM-size quota there had been granted automatically.
+> 2. **North Europe**, West Europe's paired region: the network would be accepted (checked with
+>    Azure's deployment validation, which creates nothing), but the VM-size quota request was
+>    not granted automatically ("contact support"), and the size is not offered to this
+>    subscription there.
+> 3. **Sweden Central**: the quota request was not granted automatically either.
+>
+> I stopped there rather than keep trying regions under time pressure. The few free resources
+> the failed apply had created (empty resource group, budget, custom role) were removed with
+> `terraform destroy`. To deploy later: ask Azure support for Basv2 quota (or West Europe
+> access) for the subscription, then follow "Deploy" below.
 
 **Why Azure West Europe:** Harmony's own Jubilee API and documentation site run on Microsoft
 Azure in Amsterdam (West Europe). The stand-in runs in the same cloud and region.
@@ -139,6 +164,8 @@ thing listening on the internet. SSH is open to one IP address only, with key lo
 | `infra/vm.tf` | The VM (SSH key only, Trusted Launch, Standard SSD) and the generated stand-in login |
 | `infra/cloud-init.yaml.tftpl` | First boot: Docker and Compose, automatic security updates, the two containers |
 | `infra/cost.tf` | Shutdown every night at 23:00 Amsterdam time; €10 monthly budget with an email at 80% |
+| `infra/automation.tf` | Azure Automation: starts the VM once, Friday 11 December 2026 at 08:00 Amsterdam time |
+| `infra/start-vm.ps1.tftpl` | The runbook: starts the VM through the Azure REST API and waits until it runs |
 | `infra/outputs.tf` | HTTPS URL, SSH command, and the stand-in login (sensitive) |
 
 All resources sit in `rg-harmony-demo-weu`, tagged `project=harmony-mcp-demo`, `owner=reza`,
@@ -146,7 +173,8 @@ All resources sit in `rg-harmony-demo-weu`, tagged `project=harmony-mcp-demo`, `
 
 **Costs** (Azure retail prices, West Europe, December 2026): the VM €0.0098 an hour (about €7 a
 month), the Standard SSD about €2.20 a month, the static IP €0.0046 an hour (about €3.40 a month).
-About €12.70 a month if it runs all the time; **about €3 for one week**. The nightly shutdown
+About €12.70 a month if it runs all the time; **about €3 for one week**. The Automation
+account is free up to 500 job minutes a month; the start takes about 2. The nightly shutdown
 lowers the VM part. A stopped (deallocated) VM still costs money for its disk and IP address.
 
 ### Deploy
@@ -183,12 +211,35 @@ The login also sits in the local `terraform.tfstate`, in plain text. That is why
 and `terraform.tfvars` are git-ignored. A real set-up keeps state in an Azure Storage account
 (with locking and encryption at rest), not on a laptop.
 
-After the nightly shutdown, start the VM again before using it (the address and name stay the
-same, and the containers start by themselves):
+### Stop and start
+
+The VM shuts down every night at 23:00 Amsterdam time. On Friday 11 December 2026 at 08:00 an
+Azure Automation runbook starts it again, before the 09:30 interview. The runbook runs as the
+Automation account's managed identity, which has a custom role that can only read and start
+this one VM: it cannot stop, change or delete anything, and there are no keys to store.
+
+To start it by hand at any other time:
 
 ```bash
 az vm start -g rg-harmony-demo-weu -n vm-harmony-demo-weu
 ```
+
+What a stop and start must keep working, without anyone logging in:
+
+- **Same address and name**: the public IP is static, so the `cloudapp.azure.com` name and the
+  URL in Claude Desktop do not change.
+- **The containers come back by themselves**: Docker starts at boot, and both containers have
+  `restart: unless-stopped`.
+- **Same HTTPS certificate**: Caddy keeps it in a Docker volume on the disk, so a restart does not
+  ask Let's Encrypt for a new one.
+- **Same login**: the generated stand-in login is in a file on the disk, so the Keychain entry
+  stays valid.
+- **Not kept**: contracts created in the stand-in (it keeps them in memory, like a test
+  environment that is reset).
+
+Not tested on Azure, because nothing was deployed (see "Status" above). The test to run after a
+deploy: stop the VM (`az vm deallocate`), start it with the runbook
+(`terraform -chdir=infra output -raw runbook_start_command`), then run `scripts/smoke.sh` again.
 
 ### Tear down
 
@@ -207,6 +258,8 @@ Only stopping the VM is not enough: the disk and the IP address keep costing mon
   directly, so no Azure secret is stored in GitHub.
 - **Azure Monitor** alerts on the health check and on errors, not only a budget alert.
 - **Key Vault** for the stand-in login, instead of passing it through cloud-init.
+- **Start and stop schedules** for working hours (Automation or Azure Functions), instead of one
+  fixed start for one morning.
 - **A managed container service** (Azure Container Apps or App Service) instead of a VM to patch.
 
 ## Design choices
@@ -317,10 +370,15 @@ Where the spec is silent or unclear, this project takes the safest reading:
   the separate tag `edge`; `latest` and version tags still come only from releases.
 - **A hosted stand-in must use HTTPS** and reads its login from the Keychain, because that login
   is a generated password, not the public demo one. Only a stand-in on this Mac may use plain HTTP.
-- **Azure set-up**: the subscription had no quota for the `Basv2` VM family, so 2 vCPUs were
-  requested (approved automatically). The VM size is not offered in zones 2 and 3 for this
+- **Azure set-up**: the subscription had no quota for the `Basv2` VM family. 2 vCPUs were
+  requested and granted automatically in West Europe, but that region then refused new
+  resources for this subscription (see "Hosting on Azure"). The VM size is not offered in zones 2 and 3 for this
   subscription, so the VM is not pinned to a zone. The resource providers (Compute, Network,
-  DevTestLab) were registered once by hand, and Terraform is told not to register any.
+  DevTestLab, Automation) were registered once by hand, and Terraform is told not to register any.
+- **The automatic start** is one fixed time (Friday 11 December 2026, 08:00 Amsterdam), not a
+  daily schedule: the demo needs the VM on that one morning, and a daily start would cost money
+  every day. The runbook calls the Azure REST API with the managed identity instead of using the
+  Az PowerShell modules, so it does not depend on module versions in the Automation sandbox.
 - **The budget** is in the subscription's billing currency; it only sends an email, it does not
   stop anything.
 
