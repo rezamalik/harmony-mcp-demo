@@ -1,0 +1,57 @@
+#cloud-config
+# First boot of the VM: Docker + Compose, automatic security updates, then two containers:
+#   standin  the Jubilee API stand-in (STAND-IN, not Harmony), from GitHub Container Registry
+#   caddy    reverse proxy with automatic HTTPS (Let's Encrypt) for ${fqdn}
+# Only Caddy listens on the internet (80, 443); the stand-in is reachable only through it.
+
+package_update: true
+packages:
+  - docker.io
+  - docker-compose-v2
+  - unattended-upgrades
+
+write_files:
+  # Automatic security updates, checked daily.
+  - path: /etc/apt/apt.conf.d/20auto-upgrades
+    content: |
+      APT::Periodic::Update-Package-Lists "1";
+      APT::Periodic::Unattended-Upgrade "1";
+
+  # The stand-in's generated demo login. Readable by root only.
+  - path: /opt/harmony/standin.env
+    permissions: "0600"
+    content: |
+      STANDIN_USERNAME=${standin_username}
+      STANDIN_PASSWORD=${standin_password}
+
+  - path: /opt/harmony/Caddyfile
+    content: |
+      ${fqdn} {
+        encode gzip
+        reverse_proxy standin:8000
+      }
+
+  - path: /opt/harmony/compose.yaml
+    content: |
+      services:
+        standin:
+          image: ${standin_image}
+          env_file: standin.env
+          restart: unless-stopped
+          expose: ["8000"]
+        caddy:
+          image: caddy:2
+          restart: unless-stopped
+          depends_on: [standin]
+          ports: ["80:80", "443:443"]
+          volumes:
+            - ./Caddyfile:/etc/caddy/Caddyfile:ro
+            - caddy_data:/data
+            - caddy_config:/config
+      volumes:
+        caddy_data: {}
+        caddy_config: {}
+
+runcmd:
+  - systemctl enable --now docker unattended-upgrades
+  - cd /opt/harmony && docker compose pull && docker compose up -d
