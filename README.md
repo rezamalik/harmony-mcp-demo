@@ -405,8 +405,12 @@ Gitflow with plain `git` and `gh` commands:
 - `release/<X.Y.Z>` branches come from `develop`, merge into `main`, and are merged back into `develop`.
 - `hotfix/<X.Y.Z>` branches come from `main` and merge into both `main` and `develop`.
 
-Branch protection is not available for private repositories on GitHub's free plan, so these
-rules are kept by discipline: no direct pushes to `main` or `develop`, no force-pushes.
+`main` and `develop` are protected on GitHub (since the repository went public on 9 December
+2026; before that, GitHub's free plan offered no protection for private repositories and the
+rules were kept by discipline). Both branches need a pull request with the CI checks `test` and
+`image` passing on an up-to-date branch. Force-pushes and deletion are blocked, and the rules
+apply to admins too. No approving review is required: GitHub does not let you approve your own
+pull request, and this is a one-person project.
 
 Release steps:
 
