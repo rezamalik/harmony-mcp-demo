@@ -25,7 +25,7 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Body, Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel, Field, StrictStr
 
 from standin import catalog
@@ -519,6 +519,35 @@ def cancel_contract(body: CancelIn, request: Request) -> dict:
 # --------------------------------------------------------------------------------------
 
 
+REPO_URL = "https://github.com/rezamalik/harmony-mcp-demo"
+LANDING_PAGE = f"""<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Jubilee API stand-in (demo, not Harmony)</title>
+<style>
+  body {{ font-family: system-ui, sans-serif; max-width: 40rem; margin: 4rem auto;
+         padding: 0 1rem; line-height: 1.5; color: #1a1a1a; }}
+  ul {{ padding-left: 1.2rem; }}
+  footer {{ margin-top: 2rem; color: #666; font-size: 0.9rem; }}
+</style>
+</head>
+<body>
+<h1>Jubilee API stand-in (demo, not Harmony)</h1>
+<p>A fake version of Harmony's Jubilee insurance API, with made-up data only,
+for demonstrating an MCP server that sells device cover.</p>
+<ul>
+  <li><a href="/docs">/docs</a>: the API reference</li>
+  <li><a href="/health">/health</a>: status check</li>
+  <li><a href="{REPO_URL}">GitHub repository</a></li>
+</ul>
+<footer>Built by Reza Malik</footer>
+</body>
+</html>
+"""
+
+
 def create_app(
     settings: Settings | None = None,
     clock: Callable[[], float] = time.time,
@@ -555,6 +584,11 @@ def create_app(
             errors.setdefault(where, []).append(err["msg"])
         body = {"title": "One or more validation errors occurred.", "status": 400}
         return JSONResponse({**body, "errors": errors}, status_code=400)
+
+    @app.get("/", response_class=HTMLResponse, include_in_schema=False)
+    async def landing() -> str:
+        """A short page for people who open the URL in a browser. No login, no data."""
+        return LANDING_PAGE
 
     @app.get("/health")
     async def health() -> dict[str, Any]:
