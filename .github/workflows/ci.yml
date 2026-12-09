@@ -1,5 +1,4 @@
 # Build and test. Runs against the in-process stand-in: never calls Harmony, needs no secrets.
-# Stage 1 version: lint and tests. Stage 4 adds coverage and the package build.
 name: CI
 
 on:
@@ -7,6 +6,8 @@ on:
     branches: [develop, "feature/**", "release/**", "hotfix/**"]
   pull_request:
     branches: [develop, main]
+  # release.yml calls this same workflow, so a release runs exactly these checks.
+  workflow_call:
 
 # Least privilege: this workflow only reads the code.
 permissions:
@@ -14,7 +15,7 @@ permissions:
 
 # A new push cancels the older run on the same branch.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -22,11 +23,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+
       # setup-uv no longer publishes a moving major tag (v8+), so pin the exact release.
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: "3.12"
-      - run: uv sync --frozen
-      - run: uv run ruff check .
-      - run: uv run ruff format --check .
-      - run: uv run pytest
+
+      - name: Install (exactly the versions in uv.lock)
+        run: uv sync --frozen
+
+      - name: Lint
+        run: uv run ruff check .
+
+      - name: Check formatting
+        run: uv run ruff format --check .
+
+      - name: Tests with coverage
+        run: uv run pytest --cov=harmony_mcp --cov=standin --cov-report=term-missing
+
+      - name: Build wheel and source package
+        run: uv build
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dist
+          path: dist/
+          if-no-files-found: error
