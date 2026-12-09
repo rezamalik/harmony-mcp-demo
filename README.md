@@ -18,6 +18,16 @@ Demo login: `demo` / `demo-password` (override with `STANDIN_USERNAME` / `STANDI
 Tokens expire after 10 minutes (`STANDIN_TOKEN_TTL_SECONDS`). `STANDIN_SLOW_CREATE_SECONDS=15`
 makes CreateContract create the contract but answer late, to show the "outcome unknown" case.
 
+## Harmony's test environment (optional)
+
+`HARMONY_TARGET` is `standin` (default) or `test`. Production is refused in code.
+For `test`, the client reads the username and password from the macOS Keychain, never from
+files. Add them yourself in Terminal (it asks for the password, so it is not in your shell history):
+
+```bash
+security add-generic-password -s harmony-jubilee-test -a '<your-api-username>' -w
+```
+
 ## Assumptions
 
 Where the spec is silent or unclear, the stand-in takes the safest reading:
@@ -32,6 +42,10 @@ Where the spec is silent or unclear, the stand-in takes the safest reading:
 - **Template codes** are checked against the device's category and price band.
 - **Tokens** are opaque random strings, not real JWTs. Clients must treat them as opaque anyway.
 - **Terms and conditions** (`includeTermsOfConditions`) return a short base64 text, not a real PDF.
+- **List responses** (categories, manufacturers, items, conditions) may in reality come wrapped
+  in an object. The client accepts a bare array or `{"<name>": [...]}`, and refuses anything else.
+- **A 401 on CreateContract** is treated as "refused before processing", so the client logs in
+  again and sends it once more. Timeouts and 5xx answers are never resent.
 - **Phone check**: `+31` and 9 digits, `0` and 9 digits, or `+32` and 8–9 digits.
 
 ## Notes on the spec
