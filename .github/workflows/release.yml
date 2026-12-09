@@ -13,6 +13,9 @@ jobs:
   # 1. The same checks and build as every pull request (reuses ci.yml).
   ci:
     uses: ./.github/workflows/ci.yml
+    permissions:
+      contents: read
+      packages: write # passed down to ci.yml's image job, which pushes the stand-in image
 
   # 2. Publish the GitHub Release with the built files and the changelog section.
   publish:
