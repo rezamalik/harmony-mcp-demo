@@ -163,12 +163,15 @@ Release steps:
 ```bash
 git switch develop && git pull
 git switch -c release/0.1.0
-# set version = "0.1.0" in pyproject.toml, move "Unreleased" to "## [0.1.0] - <date>" in CHANGELOG.md
-uv lock && git commit -am "chore: release 0.1.0"
+uv version 0.1.0          # sets the version in pyproject.toml and uv.lock
+# in CHANGELOG.md, move the Unreleased entries under "## [0.1.0] - <date>"
+git commit -am "chore: release 0.1.0"
 git push -u origin release/0.1.0
-gh pr create --base main --title "Release 0.1.0" && gh pr checks --watch && gh pr merge --merge
+gh pr create --base main --title "Release 0.1.0" && gh pr checks --watch
+gh pr merge --merge --delete-branch
 git switch main && git pull && git tag -a v0.1.0 -m "v0.1.0" && git push origin v0.1.0
-git switch develop && git merge main && git push     # bring the release back into develop
+gh pr create --base develop --head main --title "Merge 0.1.0 back into develop"
+gh pr checks --watch && gh pr merge --merge          # keep main: no --delete-branch
 ```
 
 ## CI
