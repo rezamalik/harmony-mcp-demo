@@ -18,6 +18,48 @@ Demo login: `demo` / `demo-password` (override with `STANDIN_USERNAME` / `STANDI
 Tokens expire after 10 minutes (`STANDIN_TOKEN_TTL_SECONDS`). `STANDIN_SLOW_CREATE_SECONDS=15`
 makes CreateContract create the contract but answer late, to show the "outcome unknown" case.
 
+## Use it from Claude Desktop
+
+1. Start the stand-in in a terminal and leave it running:
+   `uv run uvicorn standin.app:app --port 8000`
+2. Open Claude Desktop's config file, `~/Library/Application Support/Claude/claude_desktop_config.json`
+   (Claude Desktop: Settings > Developer > Edit Config). Add an `mcpServers` entry next to the
+   keys already in the file:
+
+   ```json
+   "mcpServers": {
+     "harmony-jubilee": {
+       "command": "/opt/homebrew/bin/uv",
+       "args": ["run", "--directory", "/Users/<you>/Repo/harmony-mcp-demo", "harmony-mcp"],
+       "env": {
+         "HARMONY_TARGET": "standin",
+         "HARMONY_STANDIN_URL": "http://127.0.0.1:8000/"
+       }
+     }
+   }
+   ```
+
+   Claude Desktop does not use your shell's `PATH`, so `command` is the full path to `uv`
+   (`which uv`).
+3. Quit and reopen Claude Desktop. The nine tools appear under the tools icon.
+
+### The tools
+
+| Tool | What it does | Changes data? |
+|---|---|---|
+| `list_device_categories` | Categories that can be insured | No |
+| `find_device` | Manufacturers and devices in a category | No |
+| `get_cover_options` | Plans for a device and price, with a plain summary each | No |
+| `check_device_id` | IMEI for phones, serial number for other devices | No |
+| `check_customer_details` | IBAN, email and phone checks | No |
+| `lookup_dutch_address` | Street and city from postcode and house number | No |
+| `preview_policy` | Builds and checks the full policy, stores it under a `preview_id` | No, sends nothing |
+| `create_policy` | Sends a stored preview once, only with `customer_confirmed=true` | Yes |
+| `cancel_policy` | Cancels a policy, only with `confirmed=true` | Yes |
+
+The server is built with the official MCP Python SDK. In SDK version 2, FastMCP was renamed
+`MCPServer`; it is the same thing.
+
 ## Harmony's test environment (optional)
 
 `HARMONY_TARGET` is `standin` (default) or `test`. Production is refused in code.

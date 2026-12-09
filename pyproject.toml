@@ -12,6 +12,10 @@ dependencies = [
     "pydantic>=2.10",
 ]
 
+[project.scripts]
+# `uv run harmony-mcp` starts the MCP server over stdio (used by Claude Desktop).
+harmony-mcp = "harmony_mcp.server:main"
+
 [dependency-groups]
 # Tools for developing and testing.
 dev = [
