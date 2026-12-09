@@ -136,9 +136,15 @@ class JubileeClient:
     async def _post(self, path: str, body: Any) -> httpx.Response:
         log.debug("POST %s body=%s", path, masked_body(path, body))
         started = time.monotonic()
-        response = await self._http.post(
-            path, json=body, headers={"Authorization": f"Bearer {self._token}"}
-        )
+        try:
+            response = await self._http.post(
+                path, json=body, headers={"Authorization": f"Bearer {self._token}"}
+            )
+        except httpx.TransportError as exc:
+            # Log failures too, so a timed-out CreateContract leaves a trace in the logs.
+            elapsed_ms = (time.monotonic() - started) * 1000
+            log.warning("POST %s -> %s (%.0f ms)", path, type(exc).__name__, elapsed_ms)
+            raise
         elapsed_ms = (time.monotonic() - started) * 1000
         log.info("POST %s -> %s (%.0f ms)", path, response.status_code, elapsed_ms)
         return response

@@ -176,7 +176,7 @@ CREATE = "/api/insurance/CreateContract"
 CATEGORIES = "/api/insurance/SearchItemCategory"
 
 
-async def test_create_is_not_retried_after_a_timeout(ledger):
+async def test_create_is_not_retried_after_a_timeout(ledger, caplog):
     api = FakeApi({CREATE: [read_timeout()]})
     async with fake_client(api, ledger) as client:
         with pytest.raises(OutcomeUnknown) as err:
@@ -185,6 +185,7 @@ async def test_create_is_not_retried_after_a_timeout(ledger):
     assert "NOT sent again" in str(err.value)
     assert ledger.get("ref-slow")["state"] == L.OUTCOME_UNKNOWN
     assert ledger.unresolved()[0]["external_reference"] == "ref-slow"
+    assert "CreateContract -> ReadTimeout" in caplog.text  # the failure is logged
 
 
 async def test_create_server_error_is_outcome_unknown(ledger):
