@@ -65,9 +65,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # --provenance=false: one plain image manifest, not a list with an attestation. GHCR reads
+      # the source label below only from a plain manifest; without it the built-in token may not
+      # create the package ("denied").
       - name: Build the image
         run: |
-          docker build \
+          docker build --provenance=false \
             --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
             --label org.opencontainers.image.revision="${{ github.sha }}" \
             --label org.opencontainers.image.description="Jubilee API stand-in (STAND-IN, not Harmony). Fake data only." \
