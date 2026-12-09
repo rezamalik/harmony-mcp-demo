@@ -14,6 +14,8 @@ All notable changes to this project. The format follows
   GitHub Container Registry (`edge` from `develop`; version and `latest` from releases).
 - `/health` endpoint on the stand-in.
 - `scripts/smoke.sh`: health check and the end-to-end flow against any running stand-in.
+- Azure Automation runbook that starts the VM on Friday 11 December 2026 at 08:00 Amsterdam
+  time, with a managed identity that may only read and start that VM.
 
 ### Changed
 

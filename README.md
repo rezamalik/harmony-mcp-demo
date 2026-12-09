@@ -139,6 +139,8 @@ thing listening on the internet. SSH is open to one IP address only, with key lo
 | `infra/vm.tf` | The VM (SSH key only, Trusted Launch, Standard SSD) and the generated stand-in login |
 | `infra/cloud-init.yaml.tftpl` | First boot: Docker and Compose, automatic security updates, the two containers |
 | `infra/cost.tf` | Shutdown every night at 23:00 Amsterdam time; €10 monthly budget with an email at 80% |
+| `infra/automation.tf` | Azure Automation: starts the VM once, Friday 11 December 2026 at 08:00 Amsterdam time |
+| `infra/start-vm.ps1.tftpl` | The runbook: starts the VM through the Azure REST API and waits until it runs |
 | `infra/outputs.tf` | HTTPS URL, SSH command, and the stand-in login (sensitive) |
 
 All resources sit in `rg-harmony-demo-weu`, tagged `project=harmony-mcp-demo`, `owner=reza`,
@@ -146,7 +148,8 @@ All resources sit in `rg-harmony-demo-weu`, tagged `project=harmony-mcp-demo`, `
 
 **Costs** (Azure retail prices, West Europe, December 2026): the VM €0.0098 an hour (about €7 a
 month), the Standard SSD about €2.20 a month, the static IP €0.0046 an hour (about €3.40 a month).
-About €12.70 a month if it runs all the time; **about €3 for one week**. The nightly shutdown
+About €12.70 a month if it runs all the time; **about €3 for one week**. The Automation
+account is free up to 500 job minutes a month; the start takes about 2. The nightly shutdown
 lowers the VM part. A stopped (deallocated) VM still costs money for its disk and IP address.
 
 ### Deploy
@@ -183,12 +186,34 @@ The login also sits in the local `terraform.tfstate`, in plain text. That is why
 and `terraform.tfvars` are git-ignored. A real set-up keeps state in an Azure Storage account
 (with locking and encryption at rest), not on a laptop.
 
-After the nightly shutdown, start the VM again before using it (the address and name stay the
-same, and the containers start by themselves):
+### Stop and start
+
+The VM shuts down every night at 23:00 Amsterdam time. On Friday 11 December 2026 at 08:00 an
+Azure Automation runbook starts it again, before the 09:30 interview. The runbook runs as the
+Automation account's managed identity, which has a custom role that can only read and start
+this one VM: it cannot stop, change or delete anything, and there are no keys to store.
+
+To start it by hand at any other time:
 
 ```bash
 az vm start -g rg-harmony-demo-weu -n vm-harmony-demo-weu
 ```
+
+What a stop and start must keep working, without anyone logging in:
+
+- **Same address and name**: the public IP is static, so the `cloudapp.azure.com` name and the
+  URL in Claude Desktop do not change.
+- **The containers come back by themselves**: Docker starts at boot, and both containers have
+  `restart: unless-stopped`.
+- **Same HTTPS certificate**: Caddy keeps it in a Docker volume on the disk, so a restart does not
+  ask Let's Encrypt for a new one.
+- **Same login**: the generated stand-in login is in a file on the disk, so the Keychain entry
+  stays valid.
+- **Not kept**: contracts created in the stand-in (it keeps them in memory, like a test
+  environment that is reset).
+
+This was tested by stopping the VM, starting it with the runbook, and running
+`scripts/smoke.sh` again.
 
 ### Tear down
 
@@ -207,6 +232,8 @@ Only stopping the VM is not enough: the disk and the IP address keep costing mon
   directly, so no Azure secret is stored in GitHub.
 - **Azure Monitor** alerts on the health check and on errors, not only a budget alert.
 - **Key Vault** for the stand-in login, instead of passing it through cloud-init.
+- **Start and stop schedules** for working hours (Automation or Azure Functions), instead of one
+  fixed start for one morning.
 - **A managed container service** (Azure Container Apps or App Service) instead of a VM to patch.
 
 ## Design choices
@@ -321,6 +348,10 @@ Where the spec is silent or unclear, this project takes the safest reading:
   requested (approved automatically). The VM size is not offered in zones 2 and 3 for this
   subscription, so the VM is not pinned to a zone. The resource providers (Compute, Network,
   DevTestLab) were registered once by hand, and Terraform is told not to register any.
+- **The automatic start** is one fixed time (Friday 11 December 2026, 08:00 Amsterdam), not a
+  daily schedule: the demo needs the VM on that one morning, and a daily start would cost money
+  every day. The runbook calls the Azure REST API with the managed identity instead of using the
+  Az PowerShell modules, so it does not depend on module versions in the Automation sandbox.
 - **The budget** is in the subscription's billing currency; it only sends an email, it does not
   stop anything.
 
