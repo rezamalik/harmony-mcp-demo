@@ -64,3 +64,9 @@ variable "delete_after" {
   type        = string
   default     = "2026-12-12"
 }
+
+variable "autostart_time" {
+  description = "When the runbook starts the VM, once (RFC 3339 with the Amsterdam offset)."
+  type        = string
+  default     = "2026-12-11T08:00:00+01:00"
+}

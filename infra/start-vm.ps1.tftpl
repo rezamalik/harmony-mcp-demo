@@ -1,0 +1,31 @@
+<#
+  Starts the stand-in VM and waits until it runs.
+
+  Runs as the Automation account's system-assigned managed identity, which may only read and
+  start this one VM (custom role in automation.tf). It calls the Azure REST API directly:
+  no Az modules to keep up to date, and no secrets anywhere.
+#>
+$ErrorActionPreference = "Stop"
+$vmId = "${vm_id}"
+$arm = "https://management.azure.com"
+$api = "api-version=2024-07-01"
+
+# A token for Azure Resource Manager, from the managed identity endpoint of the sandbox.
+$tokenUri = "$($env:IDENTITY_ENDPOINT)?resource=$arm/&api-version=2019-08-01"
+$token = (Invoke-RestMethod -Method Get -Uri $tokenUri -Headers @{ "X-IDENTITY-HEADER" = $env:IDENTITY_HEADER }).access_token
+$headers = @{ Authorization = "Bearer $token" }
+
+Invoke-WebRequest -UseBasicParsing -Method Post -Uri "$arm$vmId/start?$api" -Headers $headers | Out-Null
+Write-Output "Start requested for $vmId"
+
+for ($i = 1; $i -le 30; $i++) {
+    Start-Sleep -Seconds 10
+    $view = Invoke-RestMethod -Method Get -Uri "$arm$vmId/instanceView?$api" -Headers $headers
+    $power = ($view.statuses | Where-Object { $_.code -like "PowerState/*" }).code
+    Write-Output "Check $i : $power"
+    if ($power -eq "PowerState/running") {
+        Write-Output "VM is running. The containers start by themselves (Docker restart policy)."
+        return
+    }
+}
+throw "The VM did not reach 'running' within 5 minutes."
