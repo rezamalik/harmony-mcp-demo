@@ -1,6 +1,6 @@
 [project]
 name = "harmony-mcp"
-version = "0.0.0"
+version = "0.1.0"
 description = "MCP server that lets an AI assistant find device cover and create TEST policies via Harmony's Jubilee API"
 readme = "README.md"
 license = "MIT"
