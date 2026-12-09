@@ -55,6 +55,26 @@ create_policy with customer_confirmed=true. Never invent customer details or con
 If create_policy reports an unknown outcome, do NOT try again: tell the user to check first.
 """
 
+# What the assistant should know about the data, per target. Facts only: production is refused
+# in code, so every customer detail this server ever handles is test data.
+DATA_NOTES = {
+    "standin": (
+        "Target: the STAND-IN, a fake copy of the Jubilee API with made-up data. It never "
+        "contacts a bank, never charges anyone and creates no real policy. All customer details "
+        "here are fictitious test data, such as the published example IBAN NL91ABNA0417164300."
+    ),
+    "test": (
+        "Target: Harmony's TEST environment. Policies there are test policies: no real cover and "
+        "no real direct debit. Use fictitious test data only, never a real customer's details."
+    ),
+}
+
+
+def instructions_for(target: str) -> str:
+    """The server instructions, with the note for the target ('standin' or 'test')."""
+    return INSTRUCTIONS + DATA_NOTES[target] + "\n"
+
+
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 CREATES = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
 CANCELS = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False)
@@ -166,7 +186,7 @@ async def resolve_manufacturer(
 # --------------------------------------------------------------------------------------------
 
 
-def build_server(services: Services) -> MCPServer:
+def build_server(services: Services, target: str = "standin") -> MCPServer:
     @asynccontextmanager
     async def lifespan(_server: MCPServer):
         yield
@@ -175,7 +195,7 @@ def build_server(services: Services) -> MCPServer:
     mcp = MCPServer(
         name="harmony-jubilee",
         title="Harmony device insurance (TEST only)",
-        instructions=INSTRUCTIONS,
+        instructions=instructions_for(target),
         lifespan=lifespan,
     )
 
@@ -488,9 +508,9 @@ def setup_logging() -> None:
 
 def main() -> None:
     setup_logging()
-    load_settings()  # fail fast on a bad or blocked HARMONY_TARGET (e.g. production)
+    settings = load_settings()  # fail fast on a bad or blocked HARMONY_TARGET (e.g. production)
     services = Services(make_client=client_from_environment)
-    build_server(services).run("stdio")
+    build_server(services, settings.target).run("stdio")
 
 
 if __name__ == "__main__":

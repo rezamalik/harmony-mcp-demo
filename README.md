@@ -54,7 +54,7 @@ Needs [uv](https://docs.astral.sh/uv/). It installs Python 3.12 and every depend
 
 ```bash
 uv sync                                       # install
-uv run pytest                                 # 167 tests, no network, no secrets
+uv run pytest                                 # 170 tests, no network, no secrets
 uv run uvicorn standin.app:app --port 8000    # the stand-in; API docs at /docs
 ```
 

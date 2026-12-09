@@ -6,6 +6,13 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- The MCP server's instructions now say what the data is, per target: the stand-in is a fake
+  API on made-up data that never contacts a bank, and Harmony's test environment takes
+  fictitious test data only. Claude Desktop had refused to pass the example IBAN on, because
+  nothing told it the details were test data.
+
 ## [0.2.0] - 2026-12-09
 
 ### Added
