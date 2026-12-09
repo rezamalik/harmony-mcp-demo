@@ -1,0 +1,6 @@
+# Send only what the image needs (Dockerfile, pyproject.toml, uv.lock, standin/).
+*
+!pyproject.toml
+!uv.lock
+!standin/
+standin/**/__pycache__
