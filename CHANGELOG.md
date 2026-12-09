@@ -6,6 +6,8 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
 ### Added
 
 - Hosting on Azure Container Apps (`infra-containerapps/`, Terraform): the stand-in as one
