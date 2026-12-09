@@ -165,3 +165,32 @@ def test_standin_credentials_do_not_touch_the_keychain():
     fake = FakeSecurity()
     creds = load_credentials(load_settings({}), env={}, run=fake)
     assert creds.username == "demo" and fake.calls == []
+
+
+HOSTED = "https://harmony-demo-abc123.westeurope.cloudapp.azure.com/"
+
+
+def test_hosted_standin_reads_its_login_from_the_keychain():
+    fake = FakeSecurity()
+    settings = load_settings({"HARMONY_STANDIN_URL": HOSTED})
+    creds = load_credentials(settings, env={}, run=fake)
+    assert creds == Credentials("api-user", "s3cret")
+    assert fake.calls[0][-2:] == ["-s", "harmony-standin-hosted"]
+
+
+def test_hosted_standin_ignores_the_local_demo_login():
+    env = {"STANDIN_USERNAME": "demo", "STANDIN_PASSWORD": "demo-password"}
+    creds = load_credentials(
+        load_settings({"HARMONY_STANDIN_URL": HOSTED}), env=env, run=FakeSecurity()
+    )
+    assert creds.username == "api-user"
+
+
+def test_hosted_standin_must_use_https():
+    with pytest.raises(ConfigError, match="https"):
+        load_settings({"HARMONY_STANDIN_URL": HOSTED.replace("https", "http")})
+
+
+@pytest.mark.parametrize("url", ["http://127.0.0.1:8000/", "http://localhost:8000/"])
+def test_local_standin_may_use_http(url):
+    assert load_settings({"HARMONY_STANDIN_URL": url}).base_url == url
