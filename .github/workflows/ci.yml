@@ -1,0 +1,32 @@
+# Build and test. Runs against the in-process stand-in: never calls Harmony, needs no secrets.
+# Stage 1 version: lint and tests. Stage 4 adds coverage and the package build.
+name: CI
+
+on:
+  push:
+    branches: [develop, "feature/**", "release/**", "hotfix/**"]
+  pull_request:
+    branches: [develop, main]
+
+# Least privilege: this workflow only reads the code.
+permissions:
+  contents: read
+
+# A new push cancels the older run on the same branch.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # setup-uv no longer publishes a moving major tag (v8+), so pin the exact release.
+      - uses: astral-sh/setup-uv@v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --frozen
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run pytest
