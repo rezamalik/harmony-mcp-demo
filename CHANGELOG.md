@@ -6,6 +6,32 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-09
+
+### Added
+
+- Hosting on Azure Container Apps (`infra-containerapps/`, Terraform): the stand-in as one
+  always-on container app (0.25 vCPU, 0.5 GiB) with Azure-managed HTTPS, the generated login as
+  Container App secrets, health probes and a €10 monthly budget alert. Deployed in Sweden
+  Central, because West Europe refused new customers for this subscription.
+- A landing page at `/` on the stand-in: what it is, links to `/docs`, `/health` and the
+  repository. No login needed.
+- Hosting on one VM in Azure (`infra/`, Terraform): the stand-in behind Caddy and Let's Encrypt,
+  SSH from one IP only, nightly shutdown and a monthly budget alert. Written, validated and
+  planned; not deployed, because Azure had no VM capacity for this new subscription. Kept for
+  when the quota is approved.
+- `Dockerfile` for the stand-in, and a CI job that builds it, checks `/health` and pushes it to
+  GitHub Container Registry (`edge` from `develop`; version and `latest` from releases).
+- `/health` endpoint on the stand-in.
+- `scripts/smoke.sh`: health check and the end-to-end flow against any running stand-in.
+- Azure Automation runbook that starts the VM on Friday 11 December 2026 at 08:00 Amsterdam
+  time, with a managed identity that may only read and start that VM.
+
+### Changed
+
+- A stand-in on another host than this Mac must use HTTPS, and its login comes from the
+  Keychain (service `harmony-standin-hosted`).
+
 ## [0.1.0] - 2026-12-09
 
 ### Added

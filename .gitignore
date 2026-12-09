@@ -27,3 +27,9 @@ htmlcov/
 .DS_Store
 .idea/
 .vscode/
+# Terraform variables hold your IP and email: keep them local. The example is committed.
+*.tfvars
+!*.tfvars.example
+# Saved plans contain sensitive values (the stand-in login).
+tfplan
+*.tfplan
