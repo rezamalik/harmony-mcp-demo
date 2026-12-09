@@ -93,6 +93,21 @@ def test_every_response_is_marked_as_stand_in(api):
     assert api.post("/api/insurance/SearchItemCategory").headers["X-Stand-In"] == "true"
 
 
+def test_landing_page_needs_no_login():
+    response = TestClient(create_app(Settings())).get("/")
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/html")
+    page = response.text
+    assert "<title>Jubilee API stand-in (demo, not Harmony)</title>" in page
+    for link in (
+        'href="/docs"',
+        'href="/health"',
+        'href="https://github.com/rezamalik/harmony-mcp-demo"',
+    ):
+        assert link in page
+    assert "Built by Reza Malik" in page
+
+
 def test_health_needs_no_login():
     response = TestClient(create_app(Settings())).get("/health")
     assert response.status_code == 200
