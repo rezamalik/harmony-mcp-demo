@@ -1,0 +1,55 @@
+# Release: runs when a tag like v0.1.0 is pushed (on main, after the release branch is merged).
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+# Default for every job: read only. Only the publish job below may write.
+permissions:
+  contents: read
+
+jobs:
+  # 1. The same checks and build as every pull request (reuses ci.yml).
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  # 2. Publish the GitHub Release with the built files and the changelog section.
+  publish:
+    needs: ci
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # needed to create the release; this job only
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: dist
+          path: dist/
+
+      - name: Check that the tag matches the version in pyproject.toml
+        run: |
+          version=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $version in pyproject.toml"
+            exit 1
+          fi
+
+      - name: Take this version's section from CHANGELOG.md
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          awk -v heading="## [$version]" '
+            index($0, heading) == 1 { found = 1; next }
+            found && /^## \[/       { exit }
+            found                   { print }
+          ' CHANGELOG.md > release-notes.md
+          if [ ! -s release-notes.md ]; then
+            echo "No section '## [$version]' in CHANGELOG.md"
+            exit 1
+          fi
+
+      - name: Create the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }} # the workflow's built-in token, no personal secrets
+        run: gh release create "$GITHUB_REF_NAME" dist/* --title "$GITHUB_REF_NAME" --notes-file release-notes.md
