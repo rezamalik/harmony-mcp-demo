@@ -23,7 +23,11 @@ flowchart LR
     C --> R["rules.py<br/>local checks"]
     C --> L[("ledger.db<br/>SQLite")]
     C -- "HTTPS / JSON" --> T{HARMONY_TARGET}
-    T -- "standin (default)" --> SI["Stand-in<br/>standin/app.py, fake data"]
+    T -- "standin (default)" --> SI["Stand-in on this Mac<br/>standin/app.py, fake data"]
+    T -- "standin + HARMONY_STANDIN_URL" --> AZ
+    subgraph AZ ["Azure West Europe: rg-harmony-demo-weu"]
+        CA["Caddy<br/>HTTPS, Let's Encrypt"] --> SC["Stand-in container<br/>from ghcr.io"]
+    end
     T -- test --> HT["Harmony test API<br/>jubilee-ws.test.harmony.nl"]
     T -. "production" .-> HP["Harmony production<br/>REFUSED in code"]
 ```
@@ -39,6 +43,9 @@ flowchart LR
 | `src/harmony_mcp/masking.py` | Masks IBAN, email, phone and date of birth in logs |
 | `src/harmony_mcp/config.py` | Settings; credentials from the macOS Keychain |
 | `standin/` | FastAPI stand-in of the Jubilee API, built from the spec |
+| `Dockerfile` | The stand-in as a container image (stand-in only, non-root) |
+| `infra/` | Terraform: the stand-in on one small VM in Azure West Europe, behind HTTPS |
+| `scripts/smoke.sh` | Health check plus the end-to-end flow against any running stand-in |
 
 ## Run it
 
@@ -46,7 +53,7 @@ Needs [uv](https://docs.astral.sh/uv/). It installs Python 3.12 and every depend
 
 ```bash
 uv sync                                       # install
-uv run pytest                                 # 160 tests, no network, no secrets
+uv run pytest                                 # 166 tests, no network, no secrets
 uv run uvicorn standin.app:app --port 8000    # the stand-in; API docs at /docs
 ```
 
@@ -106,9 +113,101 @@ security add-generic-password -s harmony-jubilee-test -a '<your-api-username>' -
 | Variable | Default | Meaning |
 |---|---|---|
 | `HARMONY_TARGET` | `standin` | `standin` or `test`. `production` is refused. |
-| `HARMONY_STANDIN_URL` | `http://127.0.0.1:8000/` | Where the stand-in runs |
+| `HARMONY_STANDIN_URL` | `http://127.0.0.1:8000/` | Where the stand-in runs. Any host other than this Mac must be `https://`, and its login then comes from the Keychain (service `harmony-standin-hosted`) |
 | `HARMONY_LEDGER_PATH` | `~/.harmony-mcp/ledger.db` | The SQLite ledger |
 | `STANDIN_SLOW_CREATE_SECONDS` | `0` | Stand-in creates the contract but answers late |
+
+## Hosting on Azure (optional)
+
+The stand-in can also run in Azure, so the demo does not depend on a laptop process. The MCP
+server stays on the Mac (stdio, Claude Desktop) and points at the local or the hosted stand-in
+with `HARMONY_STANDIN_URL`. Production stays blocked either way.
+
+**Why Azure West Europe:** Harmony's own Jubilee API and documentation site run on Microsoft
+Azure in Amsterdam (West Europe). The stand-in runs in the same cloud and region.
+
+**What runs there:** one small Linux VM (`Standard_B2ats_v2`: 2 vCPU, 1 GB, Ubuntu 24.04 LTS)
+with two containers: the stand-in image from GitHub Container Registry, and Caddy, which gets a
+Let's Encrypt certificate for the VM's `*.westeurope.cloudapp.azure.com` name and is the only
+thing listening on the internet. SSH is open to one IP address only, with key login only.
+
+| File | What it does |
+|---|---|
+| `infra/versions.tf` | Terraform and provider versions (`azurerm` 5.x, `random`); Azure CLI login; local state |
+| `infra/variables.tf` | Inputs: subscription, your IP for SSH, budget email, region, VM size, image |
+| `infra/main.tf` | Resource group, VNet and subnet, firewall rules (443, 80, SSH from one IP), static public IP with DNS name, network card |
+| `infra/vm.tf` | The VM (SSH key only, Trusted Launch, Standard SSD) and the generated stand-in login |
+| `infra/cloud-init.yaml.tftpl` | First boot: Docker and Compose, automatic security updates, the two containers |
+| `infra/cost.tf` | Shutdown every night at 23:00 Amsterdam time; €10 monthly budget with an email at 80% |
+| `infra/outputs.tf` | HTTPS URL, SSH command, and the stand-in login (sensitive) |
+
+All resources sit in `rg-harmony-demo-weu`, tagged `project=harmony-mcp-demo`, `owner=reza`,
+`delete-after=2026-12-12`.
+
+**Costs** (Azure retail prices, West Europe, December 2026): the VM €0.0098 an hour (about €7 a
+month), the Standard SSD about €2.20 a month, the static IP €0.0046 an hour (about €3.40 a month).
+About €12.70 a month if it runs all the time; **about €3 for one week**. The nightly shutdown
+lowers the VM part. A stopped (deallocated) VM still costs money for its disk and IP address.
+
+### Deploy
+
+```bash
+cd infra
+cp terraform.tfvars.example terraform.tfvars   # fill in: subscription, your IP, email
+terraform init
+terraform plan -out tfplan                     # read it
+terraform apply tfplan
+```
+
+The VM pulls the image without credentials, so the GitHub package
+`harmony-mcp-demo-standin` must be public (GitHub: Packages, Package settings, Change
+visibility). It contains only the stand-in and fake data.
+
+The hosted stand-in has a generated login, not the local demo one. Put it in your Keychain
+yourself. The first command copies the password to the clipboard without showing it; the second
+asks for the password, so paste it there:
+
+```bash
+terraform -chdir=infra output -raw standin_password | pbcopy
+security add-generic-password -s harmony-standin-hosted -a "$(terraform -chdir=infra output -raw standin_username)" -w
+```
+
+Then test it end to end, and point Claude Desktop at it by changing `HARMONY_STANDIN_URL` in
+`claude_desktop_config.json` to the `standin_url` output:
+
+```bash
+scripts/smoke.sh "$(terraform -chdir=infra output -raw standin_url)"
+```
+
+The login also sits in the local `terraform.tfstate`, in plain text. That is why the state file
+and `terraform.tfvars` are git-ignored. A real set-up keeps state in an Azure Storage account
+(with locking and encryption at rest), not on a laptop.
+
+After the nightly shutdown, start the VM again before using it (the address and name stay the
+same, and the containers start by themselves):
+
+```bash
+az vm start -g rg-harmony-demo-weu -n vm-harmony-demo-weu
+```
+
+### Tear down
+
+After the interview, remove everything (VM, disk, IP, network, budget):
+
+```bash
+terraform -chdir=infra destroy
+```
+
+Only stopping the VM is not enough: the disk and the IP address keep costing money.
+
+### Next steps in a real set-up
+
+- **Remote state** in an Azure Storage account with locking, instead of a local file.
+- **Deploy from GitHub Actions with OpenID Connect**: Azure trusts the workflow's identity
+  directly, so no Azure secret is stored in GitHub.
+- **Azure Monitor** alerts on the health check and on errors, not only a budget alert.
+- **Key Vault** for the stand-in login, instead of passing it through cloud-init.
+- **A managed container service** (Azure Container Apps or App Service) instead of a VM to patch.
 
 ## Design choices
 
@@ -181,6 +280,11 @@ gh pr checks --watch && gh pr merge --merge          # keep main: no --delete-br
   `pytest` with coverage, then `uv build`, uploaded as the `dist` artifact. It runs against the
   in-process stand-in: it never calls Harmony and needs no secrets. Read-only permissions; a new
   push cancels the older run on the same branch.
+- **The `image` job in `ci.yml`** builds the stand-in's container image on every run, starts it
+  and checks `/health`. After the tests pass it pushes the image to GitHub Container Registry as
+  `ghcr.io/rezamalik/harmony-mcp-demo-standin`: from `develop` as `edge`, from `main` and version
+  tags as the version and `latest`. Only this job may write packages, with the workflow's
+  built-in token.
 - **`release.yml`** runs when a `v*` tag is pushed. It reruns `ci.yml` itself, checks the tag
   matches the version in `pyproject.toml`, and creates a GitHub Release with the built files and
   that version's section of `CHANGELOG.md`. Only this job has write permission, through the
@@ -208,6 +312,17 @@ Where the spec is silent or unclear, this project takes the safest reading:
   again and sends it once more. Timeouts and 5xx answers are never resent.
 - **Phone check** (stand-in): `+31` and 9 digits, `0` and 9 digits, or `+32` and 8 or 9 digits.
 - **Premiums and excess fees** in the stand-in are made-up numbers, not Harmony's prices.
+- **The `edge` image from `develop`**: the plan pushes images only from `main` and version tags,
+  but the hosted stand-in has to be tested before it is released. So `develop` also pushes, under
+  the separate tag `edge`; `latest` and version tags still come only from releases.
+- **A hosted stand-in must use HTTPS** and reads its login from the Keychain, because that login
+  is a generated password, not the public demo one. Only a stand-in on this Mac may use plain HTTP.
+- **Azure set-up**: the subscription had no quota for the `Basv2` VM family, so 2 vCPUs were
+  requested (approved automatically). The VM size is not offered in zones 2 and 3 for this
+  subscription, so the VM is not pinned to a zone. The resource providers (Compute, Network,
+  DevTestLab) were registered once by hand, and Terraform is told not to register any.
+- **The budget** is in the subscription's billing currency; it only sends an email, it does not
+  stop anything.
 
 ## Notes on the spec
 

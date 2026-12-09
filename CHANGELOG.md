@@ -6,6 +6,20 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Hosting on Azure West Europe (`infra/`, Terraform): the stand-in on one small VM behind HTTPS
+  (Caddy, Let's Encrypt), SSH from one IP only, nightly shutdown and a monthly budget alert.
+- `Dockerfile` for the stand-in, and a CI job that builds it, checks `/health` and pushes it to
+  GitHub Container Registry (`edge` from `develop`; version and `latest` from releases).
+- `/health` endpoint on the stand-in.
+- `scripts/smoke.sh`: health check and the end-to-end flow against any running stand-in.
+
+### Changed
+
+- A stand-in on another host than this Mac must use HTTPS, and its login comes from the
+  Keychain (service `harmony-standin-hosted`).
+
 ## [0.1.0] - 2026-12-09
 
 ### Added
