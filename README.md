@@ -8,6 +8,8 @@ An MCP server that lets an AI assistant (Claude Desktop) find device insurance c
 You ask in plain language: *"I just bought an iPhone 17 Pro for €1,299. What cover can I get?"*
 The assistant looks up the device, shows the plans with premium and excess, checks the IMEI,
 IBAN, email and phone, shows a preview of the policy, and creates it only after you say yes.
+You type the IBAN into a small form the app shows; the assistant only ever sees its last 4
+characters.
 
 > This is an independent demo, built from Harmony's public API documentation. It is not made,
 > endorsed or run by Harmony. It works against a local **stand-in** with fake data, or against
@@ -40,6 +42,7 @@ flowchart LR
 | `src/harmony_mcp/normalize.py` | Turns the API's varying response shapes into one shape |
 | `src/harmony_mcp/ledger.py` | SQLite record of every CreateContract attempt |
 | `src/harmony_mcp/models.py` | Pydantic models for the request and responses |
+| `src/harmony_mcp/bank_account.py` | The IBAN form (MCP elicitation), so the assistant never handles the IBAN |
 | `src/harmony_mcp/masking.py` | Masks IBAN, email, phone and date of birth in logs |
 | `src/harmony_mcp/config.py` | Settings; credentials from the macOS Keychain |
 | `standin/` | FastAPI stand-in of the Jubilee API, built from the spec |
@@ -54,7 +57,7 @@ Needs [uv](https://docs.astral.sh/uv/). It installs Python 3.12 and every depend
 
 ```bash
 uv sync                                       # install
-uv run pytest                                 # 170 tests, no network, no secrets
+uv run pytest                                 # 185 tests, no network, no secrets
 uv run uvicorn standin.app:app --port 8000    # the stand-in; API docs at /docs
 ```
 
@@ -93,7 +96,7 @@ response carries the header `X-Stand-In: true`.
 | `find_device` | Manufacturers and devices in a category | No |
 | `get_cover_options` | Plans for a device and price, with a plain summary each | No |
 | `check_device_id` | IMEI for phones, serial number for other devices | No |
-| `check_customer_details` | IBAN, email and phone checks | No |
+| `check_customer_details` | IBAN (asked in a form), email and phone checks | No |
 | `lookup_dutch_address` | Street and city from postcode and house number | No |
 | `preview_policy` | Builds and checks the full policy, stores it under a `preview_id` | No, sends nothing |
 | `create_policy` | Sends a stored preview once, only with `customer_confirmed=true` | Yes |
@@ -101,6 +104,21 @@ response carries the header `X-Stand-In: true`.
 
 The server uses the official MCP Python SDK. In SDK version 2, FastMCP was renamed `MCPServer`;
 it is the same thing.
+
+#### The IBAN form
+
+`check_customer_details` and `preview_policy` take no IBAN from the assistant. The server asks
+the app to show a form (MCP *elicitation*), the customer types the IBAN there, and the tools
+return it masked (`NL91**********4300`). `preview_policy` reuses the IBAN from
+`check_customer_details`, so the customer types it once. An invalid IBAN is not kept; the form
+is shown again.
+
+- If the app does not support elicitation, the tools say so and send nothing. They do not fall
+  back to asking in the chat.
+- To see what Claude Desktop supports, look for `Client elicitation capability` in
+  `~/Library/Logs/Claude/mcp-server-harmony-jubilee.log`. `None` means no form support.
+- The `iban` parameter still exists for clients without a form, such as the MCP Inspector and
+  `scripts/smoke.sh`. Results show it masked there too.
 
 ### Harmony's test environment
 
@@ -384,6 +402,19 @@ policy terms, privacy policy) are explicit parameters that default to false.
 **Personal data is masked.** IBAN, email, phone and date of birth are masked in every log line:
 first by field when a request is logged, then by a filter on the log handler as a safety net.
 Logs go to stderr, because stdout carries the MCP protocol.
+
+**The IBAN never goes through the assistant.** The customer enters it in a form the app shows
+(MCP form elicitation), and every tool result masks it. This uses the SDK's resolvers, which
+follow the protocol version: a mid-call `elicitation/create` request up to 2025-11-25, and an
+`InputRequiredResult` plus retry from 2026-07-28 (the answer then travels in a `requestState`
+the SDK encrypts with a key only this process holds). Both are tested.
+
+One caveat. The MCP spec says servers must not use form mode for "passwords, API keys, access
+tokens, or payment credentials", and must use URL mode for those. An IBAN is not a credential:
+on its own it cannot authorise a payment. But a strict reading could count it as payment data,
+and in form mode the value does pass through the app (just not the model). For production I
+would use URL mode: the app opens a page hosted by Harmony, the customer enters the IBAN there,
+and the MCP server only ever handles a reference to the stored bank account.
 
 **Production is blocked.** `HARMONY_TARGET=production` is refused, the production host is refused
 in config and again in the client, and the test URL is fixed so an environment variable cannot
