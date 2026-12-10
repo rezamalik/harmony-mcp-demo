@@ -6,6 +6,8 @@ tool result is checked for the full IBAN, which must never appear.
 
 import json
 
+import anyio
+import httpx
 import pytest
 from mcp import Client, types
 
@@ -139,8 +141,58 @@ async def test_an_invalid_iban_is_not_kept_and_the_form_is_shown_again(services,
     assert preview["ready"] is True
 
 
-async def test_app_without_elicitation_gets_a_clear_message(services, connect):
+async def test_app_without_forms_gets_a_link_and_the_page_entry_is_used(services, connect):
+    """Claude Desktop's case: no form support, so the tool returns a one-time link to a local
+    page. The customer enters the IBAN there; the next call picks it up, masked."""
     async with connect(services) as mcp:  # no callback: the client does not declare elicitation
+        first = await call(
+            mcp, "check_customer_details", email=CUSTOMER["email"], phone=CUSTOMER["phone"]
+        )
+        assert first["iban_needed"] is True and first["nothing_sent"] is True
+        assert first["link"].startswith("http://127.0.0.1:")
+        assert "Do not ask for the IBAN in the chat" in first["next_step"]
+
+        # Asking again before the customer is done gives the same link, not a new one.
+        again = await call(
+            mcp, "check_customer_details", email=CUSTOMER["email"], phone=CUSTOMER["phone"]
+        )
+        assert again["link"] == first["link"]
+
+        # The customer fills in the page in their browser.
+        saved = await anyio.to_thread.run_sync(
+            lambda: httpx.post(first["link"], data={"iban": SPACED_IBAN})
+        )
+        assert saved.status_code == 200 and MASKED in saved.text
+        assert TEST_IBAN not in saved.text
+
+        checked = await call(
+            mcp, "check_customer_details", email=CUSTOMER["email"], phone=CUSTOMER["phone"]
+        )
+        assert checked["iban"] == MASKED and checked["all_valid"] is True
+        assert_no_full_iban(checked)
+
+        preview = await preview_without_iban(mcp)  # reuses it: no second link
+        assert preview["ready"] is True and f"IBAN: {MASKED}" in preview["summary"]
+        assert_no_full_iban(preview)
+
+        # The link worked once.
+        reopened = await anyio.to_thread.run_sync(lambda: httpx.get(first["link"]))
+        assert reopened.status_code == 404
+
+
+async def test_preview_without_forms_also_returns_the_link(services, connect):
+    async with connect(services) as mcp:
+        preview = await preview_without_iban(mcp)
+    assert preview["iban_needed"] is True and "preview_id" not in preview
+    assert services.previews == {}
+
+
+async def test_no_form_and_no_local_page_gives_a_clear_message(services, connect, monkeypatch):
+    def no_port():
+        raise OSError("no free port")
+
+    monkeypatch.setattr(services.iban_links, "link", no_port)
+    async with connect(services) as mcp:
         message = await call_error(
             mcp, "check_customer_details", email=CUSTOMER["email"], phone=CUSTOMER["phone"]
         )

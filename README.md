@@ -8,8 +8,8 @@ An MCP server that lets an AI assistant (Claude Desktop) find device insurance c
 You ask in plain language: *"I just bought an iPhone 17 Pro for €1,299. What cover can I get?"*
 The assistant looks up the device, shows the plans with premium and excess, checks the IMEI,
 IBAN, email and phone, shows a preview of the policy, and creates it only after you say yes.
-You type the IBAN into a small form the app shows; the assistant only ever sees its last 4
-characters.
+You type the IBAN into a small form the app shows, or on a one-time page in your browser if the
+app has no forms (Claude Desktop); the assistant only ever sees its last 4 characters.
 
 > This is an independent demo, built from Harmony's public API documentation. It is not made,
 > endorsed or run by Harmony. It works against a local **stand-in** with fake data, or against
@@ -42,7 +42,8 @@ flowchart LR
 | `src/harmony_mcp/normalize.py` | Turns the API's varying response shapes into one shape |
 | `src/harmony_mcp/ledger.py` | SQLite record of every CreateContract attempt |
 | `src/harmony_mcp/models.py` | Pydantic models for the request and responses |
-| `src/harmony_mcp/bank_account.py` | The IBAN form (MCP elicitation), so the assistant never handles the IBAN |
+| `src/harmony_mcp/bank_account.py` | Asks the customer for the IBAN (form or link), so the assistant never handles it |
+| `src/harmony_mcp/iban_page.py` | The one-time IBAN page on 127.0.0.1, for apps without forms |
 | `src/harmony_mcp/masking.py` | Masks IBAN, email, phone and date of birth in logs |
 | `src/harmony_mcp/config.py` | Settings; credentials from the macOS Keychain |
 | `standin/` | FastAPI stand-in of the Jubilee API, built from the spec |
@@ -57,7 +58,7 @@ Needs [uv](https://docs.astral.sh/uv/). It installs Python 3.12 and every depend
 
 ```bash
 uv sync                                       # install
-uv run pytest                                 # 185 tests, no network, no secrets
+uv run pytest                                 # 197 tests, no network, no secrets
 uv run uvicorn standin.app:app --port 8000    # the stand-in; API docs at /docs
 ```
 
@@ -96,7 +97,7 @@ response carries the header `X-Stand-In: true`.
 | `find_device` | Manufacturers and devices in a category | No |
 | `get_cover_options` | Plans for a device and price, with a plain summary each | No |
 | `check_device_id` | IMEI for phones, serial number for other devices | No |
-| `check_customer_details` | IBAN (asked in a form), email and phone checks | No |
+| `check_customer_details` | IBAN (asked in a form or on a page), email and phone checks | No |
 | `lookup_dutch_address` | Street and city from postcode and house number | No |
 | `preview_policy` | Builds and checks the full policy, stores it under a `preview_id` | No, sends nothing |
 | `create_policy` | Sends a stored preview once, only with `customer_confirmed=true` | Yes |
@@ -105,18 +106,27 @@ response carries the header `X-Stand-In: true`.
 The server uses the official MCP Python SDK. In SDK version 2, FastMCP was renamed `MCPServer`;
 it is the same thing.
 
-#### The IBAN form
+#### Entering the IBAN
 
-`check_customer_details` and `preview_policy` take no IBAN from the assistant. The server asks
-the app to show a form (MCP *elicitation*), the customer types the IBAN there, and the tools
-return it masked (`NL91**********4300`). `preview_policy` reuses the IBAN from
-`check_customer_details`, so the customer types it once. An invalid IBAN is not kept; the form
-is shown again.
+`check_customer_details` and `preview_policy` take no IBAN from the assistant. The customer
+enters it themselves, and the tools return it masked (`NL91**********4300`). `preview_policy`
+reuses the IBAN from `check_customer_details`, so the customer enters it once. An invalid
+IBAN is not kept.
 
-- If the app does not support elicitation, the tools say so and send nothing. They do not fall
-  back to asking in the chat.
-- To see what Claude Desktop supports, look for `Client elicitation capability` in
-  `~/Library/Logs/Claude/mcp-server-harmony-jubilee.log`. `None` means no form support.
+How the customer enters it depends on the app:
+
+| App | How |
+|---|---|
+| Supports MCP forms (*elicitation*), e.g. the MCP Inspector | A form pops up in the app |
+| No form support, e.g. Claude Desktop (December 2026) | The tool returns a one-time link to a page on your own computer (`http://127.0.0.1:<port>/iban/<code>`). Open it, enter the IBAN, then tell the assistant you are done |
+
+The page listens on 127.0.0.1 only. Each link has a random 128-bit code, works once and expires
+after 15 minutes; requests with another `Host` header are refused. The page never shows the
+IBAN back in full, and nothing about it is logged.
+
+- To see what an app supports, look for `Client elicitation capability` in the server log
+  (Claude Desktop: `~/Library/Logs/Claude/mcp-server-harmony-jubilee.log`). `None` means no
+  form support, so the link is used.
 - The `iban` parameter still exists for clients without a form, such as the MCP Inspector and
   `scripts/smoke.sh`. Results show it masked there too.
 
@@ -404,7 +414,9 @@ first by field when a request is logged, then by a filter on the log handler as 
 Logs go to stderr, because stdout carries the MCP protocol.
 
 **The IBAN never goes through the assistant.** The customer enters it in a form the app shows
-(MCP form elicitation), and every tool result masks it. This uses the SDK's resolvers, which
+(MCP form elicitation) or, in apps without forms, on a one-time page on their own computer.
+Every tool result masks it. The page is the idea of MCP's URL mode, done by the server itself
+because Claude Desktop supports neither mode yet. This uses the SDK's resolvers, which
 follow the protocol version: a mid-call `elicitation/create` request up to 2025-11-25, and an
 `InputRequiredResult` plus retry from 2026-07-28 (the answer then travels in a `requestState`
 the SDK encrypts with a key only this process holds). Both are tested.

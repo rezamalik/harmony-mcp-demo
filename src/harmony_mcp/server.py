@@ -12,8 +12,9 @@ Safety, on top of the client's own rules:
     between showing it and creating it.
   * create_policy and cancel_policy refuse to act unless `confirmed` is true.
   * Each preview has its own externalReference, so it can be submitted only once.
-  * The IBAN can be left out: the server then asks the customer in a form (MCP elicitation),
-    and the assistant only ever sees it masked. See bank_account.py.
+  * The IBAN can be left out: the server then asks the customer in a form (MCP elicitation)
+    or, if the app has no forms, through a one-time link to a local page. The assistant only
+    ever sees it masked. See bank_account.py and iban_page.py.
 
 Runs over stdio for Claude Desktop. stdout carries the MCP protocol, so logs go to stderr.
 """
@@ -36,9 +37,11 @@ from pydantic import Field, ValidationError
 from harmony_mcp import normalize, rules
 from harmony_mcp.bank_account import (
     BankAccountForm,
+    LinkSent,
     ask_unless_given,
     ask_unless_known,
     entered_iban,
+    link_result,
 )
 from harmony_mcp.client import (
     JubileeClient,
@@ -48,6 +51,7 @@ from harmony_mcp.client import (
     new_reference,
 )
 from harmony_mcp.config import ConfigError, load_credentials, load_settings
+from harmony_mcp.iban_page import IbanLinks
 from harmony_mcp.ledger import DuplicateSubmission, Ledger
 from harmony_mcp.masking import MaskingFilter, mask_iban
 from harmony_mcp.models import ContractRequest, Customer, Device, Insurance, Template, price_text
@@ -59,7 +63,9 @@ Tools for Harmony device insurance (TEST environment or a local stand-in, never 
 Typical flow: find the device category and manufacturer, get cover options for the price,
 check the device IMEI/serial and the customer's IBAN, email and phone, then preview_policy.
 Do not ask the customer to type their IBAN in the chat. Leave the iban parameter out: the
-server then asks the customer for it in a form, and you see only the last 4 characters.
+server then asks the customer for it in a form, or returns a link to a page where they enter
+it. Show that link, wait until they say they are done, then call the tool again. You only
+ever see the last 4 characters of the IBAN.
 Show the preview to the customer. Only after the customer explicitly says yes, call
 create_policy with customer_confirmed=true. Never invent customer details or consents.
 If create_policy reports an unknown outcome, do NOT try again: tell the user to check first.
@@ -112,6 +118,8 @@ class Services:
     # The IBAN the customer entered in the form, kept so preview_policy need not ask again.
     # Never returned to the assistant unmasked; cleared once a policy is created.
     iban_from_form: str | None = None
+    # One-time links to a local page, for apps that cannot show the IBAN form.
+    iban_links: IbanLinks = field(default_factory=IbanLinks)
     _client: JubileeClient | None = None
 
     def client(self) -> JubileeClient:
@@ -120,6 +128,7 @@ class Services:
         return self._client
 
     async def close(self) -> None:
+        self.iban_links.close()
         if self._client is not None:
             await self._client.aclose()
 
@@ -293,16 +302,21 @@ def build_server(services: Services, target: str = "standin") -> MCPServer:
     async def check_customer_details(
         email: Annotated[str, Field(description="Email address")],
         phone: Annotated[str, Field(description="Phone number, e.g. +31612345678")],
-        bank: Annotated[ElicitationResult[BankAccountForm], Resolve(ask_unless_given)],
+        bank: Annotated[
+            ElicitationResult[BankAccountForm], Resolve(ask_unless_given(services.iban_links))
+        ],
         iban: Annotated[
             str | None,
             Field(description="Leave out: the server asks the customer for the IBAN in a form"),
         ] = None,
     ) -> dict[str, Any]:
         """Check the customer's IBAN, email address and phone number with the API.
-        Leave iban out: the customer enters it in a form shown by the app, and you get
-        back only the masked IBAN. preview_policy then reuses it without asking again."""
+        Leave iban out: the customer enters it in a form shown by the app, or the result
+        has a link to a page where they enter it (show the link, then call again once they
+        are done). You get back only the masked IBAN. preview_policy then reuses it."""
         known = entered_iban(bank)
+        if isinstance(known, LinkSent):
+            return link_result(known)
         iban, from_form = known.value, known.from_form
         with api_errors():
             client = services.client()
@@ -350,7 +364,7 @@ def build_server(services: Services, target: str = "standin") -> MCPServer:
         phone: str,
         bank: Annotated[
             ElicitationResult[BankAccountForm],
-            Resolve(ask_unless_known(lambda: services.iban_from_form)),
+            Resolve(ask_unless_known(lambda: services.iban_from_form, services.iban_links)),
         ],
         accepts_direct_debit: Annotated[
             bool, Field(description="The customer agreed to automatic payment collection")
@@ -382,10 +396,12 @@ def build_server(services: Services, target: str = "standin") -> MCPServer:
         """Build the full policy and check it, WITHOUT sending anything. Returns a readable
         summary to show the customer and a preview_id. Ask the customer for every detail
         and each of the three consents; never assume them. Leave iban out: the server uses
-        the IBAN the customer entered in the form (or shows the form now). If there are
-        problems, fix them and preview again."""
+        the IBAN the customer entered (or asks for it now, with a form or a link). If there
+        are problems, fix them and preview again."""
         today = services.today()
         known = entered_iban(bank)
+        if isinstance(known, LinkSent):
+            return link_result(known)
         iban, from_form = known.value, known.from_form
         if from_form:
             services.iban_from_form = iban
