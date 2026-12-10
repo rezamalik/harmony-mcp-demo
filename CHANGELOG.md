@@ -6,6 +6,8 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-11
+
 Fixes from a code review on 11 Dec.
 
 ### Fixed
