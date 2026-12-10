@@ -6,6 +6,8 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-10
+
 ### Added
 
 - The IBAN form: `check_customer_details` and `preview_policy` no longer need the IBAN from the
@@ -22,7 +24,6 @@ All notable changes to this project. The format follows
 
 - The policy preview shows the IBAN masked (`NL91**********4300`), also when the assistant
   passed it.
-
 - The MCP server's instructions now say what the data is, per target: the stand-in is a fake
   API on made-up data that never contacts a bank, and Harmony's test environment takes
   fictitious test data only. Claude Desktop had refused to pass the example IBAN on, because
