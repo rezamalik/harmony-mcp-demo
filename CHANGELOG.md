@@ -6,7 +6,19 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The IBAN form: `check_customer_details` and `preview_policy` no longer need the IBAN from the
+  assistant. The server asks the customer for it in a form shown by the app (MCP form
+  elicitation, via the SDK's resolvers, so it works on both the 2025-11-25 and 2026-07-28
+  protocol). Tool results show the IBAN masked. If the app cannot show a form, the tools say so
+  and send nothing. Claude Desktop refused to put even a test IBAN into a tool call; with the
+  form it never has to.
+
 ### Changed
+
+- The policy preview shows the IBAN masked (`NL91**********4300`), also when the assistant
+  passed it.
 
 - The MCP server's instructions now say what the data is, per target: the stand-in is a fake
   API on made-up data that never contacts a bank, and Harmony's test environment takes
