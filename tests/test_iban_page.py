@@ -103,3 +103,36 @@ def test_oversized_posts_are_refused(links):
     )
     assert response.status_code == 413
     assert links.take_entered() is None
+
+
+def test_a_form_posted_from_another_site_is_refused(links):
+    """CSRF guard: even with the link, another site cannot submit an IBAN."""
+    url = links.link()
+    cross_site = httpx.post(url, data={"iban": TEST_IBAN}, headers={"Sec-Fetch-Site": "cross-site"})
+    assert cross_site.status_code == 403
+    other_origin = httpx.post(
+        url, data={"iban": TEST_IBAN}, headers={"Origin": "https://evil.example"}
+    )
+    assert other_origin.status_code == 403
+    assert links.take_entered() is None
+
+
+def test_a_form_posted_from_the_page_itself_is_accepted(links):
+    url = links.link()
+    own_origin = url.split("/iban/")[0]
+    same = httpx.post(
+        url,
+        data={"iban": TEST_IBAN},
+        headers={"Origin": own_origin, "Sec-Fetch-Site": "same-origin"},
+    )
+    assert same.status_code == 200
+    assert links.take_entered() == TEST_IBAN
+
+
+def test_origin_null_from_the_page_itself_is_accepted(links):
+    """The page sets no-referrer, so a browser may send Origin: null for its own form."""
+    url = links.link()
+    same = httpx.post(
+        url, data={"iban": TEST_IBAN}, headers={"Origin": "null", "Sec-Fetch-Site": "same-origin"}
+    )
+    assert same.status_code == 200
