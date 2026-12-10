@@ -8,6 +8,11 @@ Safety rules, in the order a reviewer would ask about them:
   * Search and validation calls change nothing, so network errors are retried up to 2 times.
   * CreateContract is NEVER retried automatically. A ledger row is written before sending;
     after a timeout the outcome is "unknown" and a person must check before trying again.
+    Until they have, no other contract is created on that target (not even from a new
+    preview with a new reference).
+  * CancelContract is not retried either; a timeout or server error is reported as an
+    unknown outcome, and an answer without status "cancelled" is not taken as success.
+  * The API's error text is masked before the assistant sees it, and never stored.
   * Logs show method, path, status and time. Bodies appear only at DEBUG, and masked.
 """
 
@@ -24,7 +29,7 @@ import httpx
 from harmony_mcp import normalize, rules
 from harmony_mcp.config import Credentials, Settings, refuse_production
 from harmony_mcp.ledger import Ledger
-from harmony_mcp.masking import masked, masked_body
+from harmony_mcp.masking import masked, masked_body, scrub
 from harmony_mcp.models import ContractRequest, ContractResult, Template
 
 log = logging.getLogger("harmony_mcp.client")
@@ -65,6 +70,36 @@ class OutcomeUnknown(JubileeError):
             f"It was NOT sent again. Check reference {reference} with Harmony before retrying."
         )
         self.reference = reference
+
+
+class UnresolvedAttempt(JubileeError):
+    """An earlier CreateContract on this target has an unknown outcome. Nothing was sent."""
+
+    def __init__(self, references: list[str]):
+        refs = ", ".join(references)
+        super().__init__(
+            f"Not sent: an earlier policy creation ({refs}) has an unknown outcome, so that "
+            "policy may already exist. Creating another one could insure the customer twice. "
+            "A person must check it with Harmony first and then close it with: "
+            "uv run python -m harmony_mcp.ledger resolve <reference> created <contract number>"
+            " (or: ... failed)."
+        )
+        self.references = references
+
+
+class CancelOutcomeUnknown(JubileeError):
+    """CancelContract may or may not have cancelled the contract. It was NOT sent again."""
+
+    def __init__(self, contract_no: str, reason: str):
+        super().__init__(
+            f"No clear answer from the API ({reason}). Contract {contract_no} may or may not "
+            "be cancelled. It was NOT sent again. Check it with Harmony before trying again."
+        )
+        self.contract_no = contract_no
+
+
+# Longest piece of API error text passed on to the assistant.
+MAX_ERROR_TEXT = 300
 
 
 def new_reference() -> str:
@@ -183,7 +218,10 @@ class JubileeClient:
         if not response.is_success:
             detail = normalize.error_detail(response.text)
             log.warning("POST %s failed: %s", path, masked(detail))
-            message = f"{path} failed ({response.status_code}): {normalize.error_message(detail)}"
+            # The API's own words may echo customer data or try to instruct the assistant:
+            # mask IBAN/email/phone-shaped text and keep it short.
+            text = scrub(normalize.error_message(detail))[:MAX_ERROR_TEXT]
+            message = f"{path} failed ({response.status_code}): {text}"
             raise JubileeError(message, response.status_code, detail)
         try:
             return response.json()
@@ -286,6 +324,12 @@ class JubileeClient:
         if problems:
             raise RuleViolation(problems)
 
+        # A new preview has a new reference, so the ledger's per-reference check alone would
+        # not stop a second policy after an unknown outcome. This does.
+        pending = self.ledger.unresolved(self.target)
+        if pending:
+            raise UnresolvedAttempt([row["external_reference"] for row in pending])
+
         reference = request.externalReference or new_reference()
         request = request.model_copy(update={"externalReference": reference})
         # Written BEFORE sending. Raises DuplicateSubmission if this reference was used.
@@ -304,7 +348,8 @@ class JubileeClient:
                 # A server error can happen after the contract was saved.
                 self.ledger.mark_outcome_unknown(reference, f"HTTP {exc.status_code}")
                 raise OutcomeUnknown(reference, f"HTTP {exc.status_code}") from exc
-            self.ledger.mark_failed(reference, str(exc))
+            # Only the status: the error text could echo customer data.
+            self.ledger.mark_failed(reference, f"refused: HTTP {exc.status_code}")
             raise
 
         try:
@@ -317,7 +362,24 @@ class JubileeClient:
         return result
 
     async def cancel_contract(self, contract_no: str) -> dict:
-        """Cancel a contract. Not retried automatically either: it changes data."""
-        body = await self._call(CANCEL, {"contractNo": contract_no}, retry=False)
+        """Cancel a contract. Not retried automatically either: it changes data.
+
+        Success only on an answer with status "cancelled". A timeout, a server error or any
+        other answer is an unknown outcome: the cancellation may or may not have happened.
+        """
+        try:
+            body = await self._call(CANCEL, {"contractNo": contract_no}, retry=False)
+        except NOT_SENT as exc:
+            raise JubileeError(
+                "Could not reach the API, so the cancellation was not sent."
+            ) from exc
+        except httpx.TransportError as exc:
+            raise CancelOutcomeUnknown(contract_no, type(exc).__name__) from exc
+        except JubileeError as exc:
+            if exc.status_code is not None and exc.status_code >= 500:
+                raise CancelOutcomeUnknown(contract_no, f"HTTP {exc.status_code}") from exc
+            raise
+        if not isinstance(body, dict) or body.get("status") != "cancelled":
+            raise CancelOutcomeUnknown(contract_no, "an answer without status 'cancelled'")
         self.ledger.mark_cancelled(contract_no)
-        return body if isinstance(body, dict) else {"contractNo": contract_no, "result": body}
+        return body

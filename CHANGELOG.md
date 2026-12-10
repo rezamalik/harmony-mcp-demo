@@ -6,6 +6,26 @@ All notable changes to this project. The format follows
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-11
+
+Fixes from a code review on 11 Dec.
+
+### Fixed
+
+- No second policy after an unknown outcome: `create_policy` now refuses while an earlier
+  CreateContract on the same target has an unknown outcome. Before, a new preview (with a new
+  reference) could create a second policy. A person closes the attempt after checking it with
+  Harmony: `uv run python -m harmony_mcp.ledger list` / `resolve`.
+- API error text is masked (IBAN, email, phone) and cut to 300 characters before the assistant
+  sees it, and is no longer stored in the ledger (only the HTTP status). It could have echoed
+  customer data, against the README's "no customer data in the ledger".
+- `cancel_policy`: a timeout or server error is now an unknown outcome (it was a "start the
+  stand-in" message), and an answer without status `cancelled` is no longer reported as
+  cancelled.
+- The IBAN page refuses a form posted from another site (`Sec-Fetch-Site`, `Origin`).
+- README: "the same reference is never sent twice" was wrong; the client resends once after a
+  401. The text now says so.
+
 ## [0.3.0] - 2026-12-10
 
 ### Added

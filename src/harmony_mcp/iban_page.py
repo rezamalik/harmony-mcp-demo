@@ -11,6 +11,9 @@ Safety:
   * Listens on 127.0.0.1 only, on a free port chosen by the OS.
   * Each link has a random code (128 bits), works once, and expires after 15 minutes.
   * Requests whose Host header is not this address are refused (DNS-rebinding guard).
+  * A form posted from another site is refused (CSRF guard: Sec-Fetch-Site and Origin), even
+    if that site somehow knows the link.
+  * Not a defence against malware running as the same user: that can read the link anyway.
   * Nothing is logged except the request line's status; never the IBAN, never the code.
 """
 
@@ -187,10 +190,23 @@ def _handler_for(links: IbanLinks) -> type[BaseHTTPRequestHandler]:
                 return self._gone()
             self._send(200, FORM.format(error=""))
 
+        def _cross_site(self) -> bool:
+            """True for a form posted from another site (CSRF). Current browsers send
+            Sec-Fetch-Site; older ones only Origin. Because the page sets no-referrer, a
+            same-origin post may carry `Origin: null`, so that value is allowed."""
+            fetch_site = self.headers.get("Sec-Fetch-Site")
+            if fetch_site is not None and fetch_site not in ("same-origin", "none"):
+                return True
+            origin = self.headers.get("Origin")
+            own_origin = f"http://127.0.0.1:{self.server.server_address[1]}"
+            return origin is not None and origin not in (own_origin, "null")
+
         def do_POST(self) -> None:
             code = self._code()
             if code is None or links._open_link(code) is None:
                 return self._gone()
+            if self._cross_site():
+                return self._send(403, "<p class='error'>Refused: sent from another site.</p>")
             length = int(self.headers.get("Content-Length") or 0)
             if length > MAX_BODY_BYTES:
                 return self._send(413, "<p class='error'>Too much data.</p>")

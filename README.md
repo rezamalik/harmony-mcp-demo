@@ -58,7 +58,7 @@ Needs [uv](https://docs.astral.sh/uv/). It installs Python 3.12 and every depend
 
 ```bash
 uv sync                                       # install
-uv run pytest                                 # 197 tests, no network, no secrets
+uv run pytest                                 # 211 tests, no network, no secrets
 uv run uvicorn standin.app:app --port 8000    # the stand-in; API docs at /docs
 ```
 
@@ -121,8 +121,10 @@ How the customer enters it depends on the app:
 | No form support, e.g. Claude Desktop (December 2026) | The tool returns a one-time link to a page on your own computer (`http://127.0.0.1:<port>/iban/<code>`). Open it, enter the IBAN, then tell the assistant you are done |
 
 The page listens on 127.0.0.1 only. Each link has a random 128-bit code, works once and expires
-after 15 minutes; requests with another `Host` header are refused. The page never shows the
-IBAN back in full, and nothing about it is logged.
+after 15 minutes; requests with another `Host` header are refused (DNS rebinding), and so is
+a form posted from another site (`Sec-Fetch-Site` and `Origin`), even one that knows the link.
+The page never shows the IBAN back in full, and nothing about it is logged. It does not protect
+against malware running as the same user, which could read the link anyway.
 
 - To see what an app supports, look for `Client elicitation capability` in the server log
   (Claude Desktop: `~/Library/Logs/Claude/mcp-server-harmony-jubilee.log`). `None` means no
@@ -398,7 +400,28 @@ Search and validation calls change nothing, so those are retried up to 2 times o
 `externalReference` and a row in SQLite with state `submitting` *before* the request goes out.
 Then it becomes `created`, `failed` (refused, or never left the machine) or `outcome_unknown`
 (timeout or server error). An unknown outcome stops the flow and asks a person to check with
-Harmony. The same reference is never sent twice. No customer data is stored in the ledger.
+Harmony. A reference is never reused for a new attempt (the one resend is after a 401, below).
+
+**No second policy while an outcome is unknown.** A new preview gets a new reference, so the
+per-reference check alone would not stop the assistant from previewing again and creating a
+second policy after a timeout. So `create_policy` refuses while any attempt on the same target
+is unresolved, until a person has checked it with Harmony and closed it:
+
+```bash
+uv run python -m harmony_mcp.ledger list
+uv run python -m harmony_mcp.ledger resolve <reference> created <contract number>
+uv run python -m harmony_mcp.ledger resolve <reference> failed
+```
+
+No customer data is stored in the ledger: only references, codes, states and notes such as
+`refused: HTTP 400`, never the API's error text.
+
+**Cancellation is not assumed.** `cancel_policy` is not retried either. A timeout or server error
+is reported as an unknown outcome, and only an answer with status `cancelled` counts as success.
+
+**The API's words are data, not instructions.** Error text from the API is masked (IBAN, email,
+phone) and cut to 300 characters before the assistant sees it, because a real API could echo
+customer data back or return text that tries to steer the assistant.
 
 **One re-login on 401, then stop.** A 401 means the server refused the request before doing
 anything, so one resend after a fresh login is safe. A second 401 is an error, not a loop.

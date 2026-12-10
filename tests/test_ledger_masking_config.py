@@ -57,6 +57,34 @@ def test_ledger_survives_a_restart(tmp_path):
 # --- Masking --------------------------------------------------------------------------------
 
 
+def test_resolve_closes_an_unresolved_attempt(ledger):
+    ledger.start("r1", "standin", "T")
+    ledger.mark_outcome_unknown("r1", "ReadTimeout")
+    ledger.start("r2", "standin", "T")
+    with pytest.raises(ValueError):
+        ledger.resolve("r1", L.CREATED)  # created needs the contract number
+    ledger.resolve("r1", L.CREATED, "TEST-000777")
+    ledger.resolve("r2", L.FAILED)
+    assert ledger.get("r1")["contract_no"] == "TEST-000777"
+    assert ledger.get("r2")["state"] == L.FAILED
+    assert ledger.unresolved() == []
+    with pytest.raises(ValueError):
+        ledger.resolve("r1", L.FAILED)  # already resolved
+
+
+def test_ledger_command_lists_and_resolves(tmp_path, capsys):
+    path = tmp_path / "ledger.db"
+    ledger = Ledger(path)
+    ledger.start("ref-x", "standin", "T")
+    ledger.mark_outcome_unknown("ref-x", "ReadTimeout")
+    ledger.close()
+    L.main(["--path", str(path), "list"])
+    assert "ref-x  outcome_unknown  standin" in capsys.readouterr().out
+    L.main(["--path", str(path), "resolve", "ref-x", "failed"])
+    L.main(["--path", str(path), "list"])
+    assert "0 unresolved" in capsys.readouterr().out
+
+
 def test_masked_hides_the_four_sensitive_fields():
     data = {
         "customer": {
