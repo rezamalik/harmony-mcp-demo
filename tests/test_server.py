@@ -200,3 +200,14 @@ def test_there_are_no_instructions_for_production():
     assert set(DATA_NOTES) == {"standin", "test"}
     with pytest.raises(KeyError):
         instructions_for("production")
+
+
+async def test_create_policy_refuses_while_an_earlier_outcome_is_unknown(mcp, ledger):
+    """After a lost answer, a fresh preview must not create a second policy."""
+    ledger.start("mcp-lost", "standin", "SJ-PHONE-B3-DT")
+    ledger.mark_outcome_unknown("mcp-lost", "ReadTimeout")
+    pid = await preview_id(mcp)
+    message = await call_error(mcp, "create_policy", preview_id=pid, customer_confirmed=True)
+    assert "Not sent" in message and "mcp-lost" in message
+    assert "refused the request" not in message  # not blamed on the API
+    assert len(ledger.unresolved()) == 1  # nothing new was attempted

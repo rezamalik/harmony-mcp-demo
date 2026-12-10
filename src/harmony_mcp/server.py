@@ -44,10 +44,12 @@ from harmony_mcp.bank_account import (
     link_result,
 )
 from harmony_mcp.client import (
+    CancelOutcomeUnknown,
     JubileeClient,
     JubileeError,
     OutcomeUnknown,
     RuleViolation,
+    UnresolvedAttempt,
     new_reference,
 )
 from harmony_mcp.config import ConfigError, load_credentials, load_settings
@@ -151,8 +153,10 @@ def api_errors() -> Iterator[None]:
         raise ToolError(f"Configuration problem: {exc}") from exc
     except RuleViolation as exc:
         raise ToolError(str(exc)) from exc
-    except OutcomeUnknown as exc:
+    except (OutcomeUnknown, CancelOutcomeUnknown) as exc:
         raise ToolError(f"OUTCOME UNKNOWN. {exc}") from exc
+    except UnresolvedAttempt as exc:
+        raise ToolError(str(exc)) from exc
     except DuplicateSubmission as exc:
         raise ToolError(f"{exc}. It will not be sent again.") from exc
     except JubileeError as exc:
@@ -552,7 +556,7 @@ def build_server(services: Services, target: str = "standin") -> MCPServer:
             raise ToolError("Not cancelled: please confirm the cancellation first.")
         with api_errors():
             body = await services.client().cancel_contract(contract_no)
-        return {"contract_no": contract_no, "status": body.get("status", "cancelled")}
+        return {"contract_no": contract_no, "status": body["status"]}
 
     return mcp
 
