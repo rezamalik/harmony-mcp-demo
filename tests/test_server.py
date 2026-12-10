@@ -7,7 +7,7 @@ import pytest
 from mcp import Client
 
 from harmony_mcp import ledger as L
-from harmony_mcp.server import Services, build_server
+from harmony_mcp.server import DATA_NOTES, Services, build_server, instructions_for
 from tests.flow import CONSENTS, CUSTOMER, IPHONE, call, call_error, full_flow
 from tests.helpers import GOOD_IMEI, TODAY
 
@@ -180,3 +180,23 @@ async def test_unreachable_api_explains_how_to_start_the_standin(ledger):
     async with Client(build_server(Services(make_client=offline_client))) as session:
         message = await call_error(session, "list_device_categories")
     assert "uv run uvicorn standin.app:app" in message
+
+
+def test_instructions_say_the_stand_in_uses_fake_data_only():
+    text = build_server(Services(make_client=lambda: None)).instructions
+    assert "STAND-IN" in text and "made-up data" in text
+    assert "never contacts a bank" in text
+    assert "NL91ABNA0417164300" in text
+
+
+def test_instructions_for_harmonys_test_environment():
+    text = build_server(Services(make_client=lambda: None), "test").instructions
+    assert "Harmony's TEST environment" in text
+    assert "never a real customer's details" in text
+    assert "never contacts a bank" not in text  # only claimed for the stand-in
+
+
+def test_there_are_no_instructions_for_production():
+    assert set(DATA_NOTES) == {"standin", "test"}
+    with pytest.raises(KeyError):
+        instructions_for("production")

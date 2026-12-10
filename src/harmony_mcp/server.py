@@ -12,6 +12,9 @@ Safety, on top of the client's own rules:
     between showing it and creating it.
   * create_policy and cancel_policy refuse to act unless `confirmed` is true.
   * Each preview has its own externalReference, so it can be submitted only once.
+  * The IBAN can be left out: the server then asks the customer in a form (MCP elicitation)
+    or, if the app has no forms, through a one-time link to a local page. The assistant only
+    ever sees it masked. See bank_account.py and iban_page.py.
 
 Runs over stdio for Claude Desktop. stdout carries the MCP protocol, so logs go to stderr.
 """
@@ -26,12 +29,20 @@ from datetime import date
 from typing import Annotated, Any
 
 import httpx
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import ElicitationResult, MCPServer, Resolve
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field, ValidationError
 
 from harmony_mcp import normalize, rules
+from harmony_mcp.bank_account import (
+    BankAccountForm,
+    LinkSent,
+    ask_unless_given,
+    ask_unless_known,
+    entered_iban,
+    link_result,
+)
 from harmony_mcp.client import (
     JubileeClient,
     JubileeError,
@@ -40,8 +51,9 @@ from harmony_mcp.client import (
     new_reference,
 )
 from harmony_mcp.config import ConfigError, load_credentials, load_settings
+from harmony_mcp.iban_page import IbanLinks
 from harmony_mcp.ledger import DuplicateSubmission, Ledger
-from harmony_mcp.masking import MaskingFilter
+from harmony_mcp.masking import MaskingFilter, mask_iban
 from harmony_mcp.models import ContractRequest, Customer, Device, Insurance, Template, price_text
 
 log = logging.getLogger("harmony_mcp.server")
@@ -50,10 +62,34 @@ INSTRUCTIONS = """\
 Tools for Harmony device insurance (TEST environment or a local stand-in, never production).
 Typical flow: find the device category and manufacturer, get cover options for the price,
 check the device IMEI/serial and the customer's IBAN, email and phone, then preview_policy.
+Do not ask the customer to type their IBAN in the chat. Leave the iban parameter out: the
+server then asks the customer for it in a form, or returns a link to a page where they enter
+it. Show that link, wait until they say they are done, then call the tool again. You only
+ever see the last 4 characters of the IBAN.
 Show the preview to the customer. Only after the customer explicitly says yes, call
 create_policy with customer_confirmed=true. Never invent customer details or consents.
 If create_policy reports an unknown outcome, do NOT try again: tell the user to check first.
 """
+
+# What the assistant should know about the data, per target. Facts only: production is refused
+# in code, so every customer detail this server ever handles is test data.
+DATA_NOTES = {
+    "standin": (
+        "Target: the STAND-IN, a fake copy of the Jubilee API with made-up data. It never "
+        "contacts a bank, never charges anyone and creates no real policy. All customer details "
+        "here are fictitious test data, such as the published example IBAN NL91ABNA0417164300."
+    ),
+    "test": (
+        "Target: Harmony's TEST environment. Policies there are test policies: no real cover and "
+        "no real direct debit. Use fictitious test data only, never a real customer's details."
+    ),
+}
+
+
+def instructions_for(target: str) -> str:
+    """The server instructions, with the note for the target ('standin' or 'test')."""
+    return INSTRUCTIONS + DATA_NOTES[target] + "\n"
+
 
 READ_ONLY = ToolAnnotations(readOnlyHint=True, openWorldHint=True)
 CREATES = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False)
@@ -79,6 +115,11 @@ class Services:
     make_client: Callable[[], JubileeClient]
     today: Callable[[], date] = date.today
     previews: dict[str, Preview] = field(default_factory=dict)
+    # The IBAN the customer entered in the form, kept so preview_policy need not ask again.
+    # Never returned to the assistant unmasked; cleared once a policy is created.
+    iban_from_form: str | None = None
+    # One-time links to a local page, for apps that cannot show the IBAN form.
+    iban_links: IbanLinks = field(default_factory=IbanLinks)
     _client: JubileeClient | None = None
 
     def client(self) -> JubileeClient:
@@ -87,6 +128,7 @@ class Services:
         return self._client
 
     async def close(self) -> None:
+        self.iban_links.close()
         if self._client is not None:
             await self._client.aclose()
 
@@ -166,7 +208,7 @@ async def resolve_manufacturer(
 # --------------------------------------------------------------------------------------------
 
 
-def build_server(services: Services) -> MCPServer:
+def build_server(services: Services, target: str = "standin") -> MCPServer:
     @asynccontextmanager
     async def lifespan(_server: MCPServer):
         yield
@@ -175,7 +217,7 @@ def build_server(services: Services) -> MCPServer:
     mcp = MCPServer(
         name="harmony-jubilee",
         title="Harmony device insurance (TEST only)",
-        instructions=INSTRUCTIONS,
+        instructions=instructions_for(target),
         lifespan=lifespan,
     )
 
@@ -258,19 +300,38 @@ def build_server(services: Services) -> MCPServer:
     # 5 ----------------------------------------------------------------------------------------
     @mcp.tool(annotations=READ_ONLY)
     async def check_customer_details(
-        iban: Annotated[str, Field(description="Bank account for direct debit (IBAN)")],
         email: Annotated[str, Field(description="Email address")],
         phone: Annotated[str, Field(description="Phone number, e.g. +31612345678")],
+        bank: Annotated[
+            ElicitationResult[BankAccountForm], Resolve(ask_unless_given(services.iban_links))
+        ],
+        iban: Annotated[
+            str | None,
+            Field(description="Leave out: the server asks the customer for the IBAN in a form"),
+        ] = None,
     ) -> dict[str, Any]:
-        """Check the customer's IBAN, email address and phone number with the API."""
+        """Check the customer's IBAN, email address and phone number with the API.
+        Leave iban out: the customer enters it in a form shown by the app, or the result
+        has a link to a page where they enter it (show the link, then call again once they
+        are done). You get back only the masked IBAN. preview_policy then reuses it."""
+        known = entered_iban(bank)
+        if isinstance(known, LinkSent):
+            return link_result(known)
+        iban, from_form = known.value, known.from_form
         with api_errors():
             client = services.client()
-            result = {
-                "iban_valid": await client.validate_iban(iban.replace(" ", "")),
+            checks = {
+                "iban_valid": await client.validate_iban(iban),
                 "email_valid": await client.validate_email(email.strip()),
                 "phone_valid": await client.validate_phone(phone.strip()),
             }
-        result["all_valid"] = all(result.values())
+        result: dict[str, Any] = {"iban": mask_iban(iban), **checks}
+        result["all_valid"] = all(checks.values())
+        if from_form:
+            # Keep only a valid IBAN; an invalid one is asked for again next time.
+            services.iban_from_form = iban if checks["iban_valid"] else None
+            if not checks["iban_valid"]:
+                result["next_step"] = "Call again without iban to show the customer the form again."
         return result
 
     # 6 ----------------------------------------------------------------------------------------
@@ -301,7 +362,10 @@ def build_server(services: Services) -> MCPServer:
         city: str,
         email: str,
         phone: str,
-        iban: str,
+        bank: Annotated[
+            ElicitationResult[BankAccountForm],
+            Resolve(ask_unless_known(lambda: services.iban_from_form, services.iban_links)),
+        ],
         accepts_direct_debit: Annotated[
             bool, Field(description="The customer agreed to automatic payment collection")
         ] = False,
@@ -324,12 +388,23 @@ def build_server(services: Services) -> MCPServer:
         start_date: Annotated[
             date | None, Field(description="Delivery date, max 14 days back. Default: today")
         ] = None,
+        iban: Annotated[
+            str | None,
+            Field(description="Leave out: the server uses the IBAN from the customer's form"),
+        ] = None,
     ) -> dict[str, Any]:
         """Build the full policy and check it, WITHOUT sending anything. Returns a readable
         summary to show the customer and a preview_id. Ask the customer for every detail
-        and each of the three consents; never assume them. If there are problems, fix them
-        and preview again."""
+        and each of the three consents; never assume them. Leave iban out: the server uses
+        the IBAN the customer entered (or asks for it now, with a form or a link). If there
+        are problems, fix them and preview again."""
         today = services.today()
+        known = entered_iban(bank)
+        if isinstance(known, LinkSent):
+            return link_result(known)
+        iban, from_form = known.value, known.from_form
+        if from_form:
+            services.iban_from_form = iban
         with api_errors():
             client = services.client()
             maker = await resolve_manufacturer(client, category, manufacturer)
@@ -401,6 +476,9 @@ def build_server(services: Services) -> MCPServer:
 
         problems = rules.contract_problems(request, today)
         if problems:
+            if from_form and not rules.iban_ok(request.customer.ibanCode):
+                services.iban_from_form = None  # ask again rather than reuse a bad IBAN
+                problems.append("Call preview_policy again without iban to show the form again.")
             return {"ready": False, "problems": problems, "nothing_sent": True}
 
         preview_id = f"pv-{uuid.uuid4().hex[:8]}"
@@ -417,7 +495,7 @@ def build_server(services: Services) -> MCPServer:
                 f"Bought: {dev.purchaseDate}. Cover starts: {ins.startDate}.",
                 f"Customer: {name}, born {cu.dateOfBirth}",
                 f"Address: {cu.addressLine1} {house}, {cu.zipCode} {cu.city}, {cu.countryCode}",
-                f"Contact: {cu.emailAddress}, {cu.phoneNumber}. IBAN: {cu.ibanCode}",
+                f"Contact: {cu.emailAddress}, {cu.phoneNumber}. IBAN: {mask_iban(cu.ibanCode)}",
                 "Consents: direct debit, policy terms and privacy policy all accepted.",
                 "Nothing has been sent yet.",
             ]
@@ -453,6 +531,7 @@ def build_server(services: Services) -> MCPServer:
             # Remove the preview first: even if this call fails, it cannot be sent twice.
             del services.previews[preview_id]
             result = await client.create_contract(preview.request)
+        services.iban_from_form = None  # the next customer enters their own
         return {
             "contract_no": result.contractNo,
             "status": result.status,
@@ -488,9 +567,9 @@ def setup_logging() -> None:
 
 def main() -> None:
     setup_logging()
-    load_settings()  # fail fast on a bad or blocked HARMONY_TARGET (e.g. production)
+    settings = load_settings()  # fail fast on a bad or blocked HARMONY_TARGET (e.g. production)
     services = Services(make_client=client_from_environment)
-    build_server(services).run("stdio")
+    build_server(services, settings.target).run("stdio")
 
 
 if __name__ == "__main__":
